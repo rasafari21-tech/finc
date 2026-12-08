@@ -1,0 +1,250 @@
+# Diseño: importación bancaria en FINC
+
+Estado: **Fase 3, pendiente de aprobación.** Las decisiones de producto están en
+[`DECISIONES.md`](./DECISIONES.md). Todo lo marcado *«a confirmar en Fase 4»*
+procede de documentación leída de forma indirecta y no se implementa hasta
+verlo en datos reales.
+
+---
+
+## 1. Principio rector
+
+La automatización se adapta a FINC, no al revés:
+
+- Un movimiento importado entra al libro **por la misma puerta** que uno manual:
+  `comandos.registrarGasto` / `comandos.registrarIngreso` (`src/app/comandos.js`).
+  No hay un segundo cálculo de totales ni un segundo motor de reglas.
+- Las 18 reglas núcleo (`src/dominio/reglas.js`) **también juzgan** lo importado.
+- El servidor no sabe qué es un techo. Clasificar y contabilizar ocurre en el
+  iPhone, con el dominio que ya existe.
+- Los movimientos manuales siguen siendo 100 % locales, como hoy.
+
+```
+Nubank ─Open Finance→ Meu Pluggy ─API→ pasarela/ (Cloudflare Worker)            iPhone (PWA)
+                                       ├ adaptadores/pluggy.js  ← único código   GET /sync?desde=seq
+                                       │   que conoce a Pluggy   ──────────────→ almacén `banco` (bandeja)
+                                       ├ normaliza → MovimientoBancario            → dominio/banco: reglas
+                                       ├ D1: id externo único, seq, versión        → reglas núcleo R-xx
+                                       ├ cron horario + POST /webhook/<token>      → comandos.registrar*
+                                       └ Web Push sin cifras
+```
+
+---
+
+## 2. Contrato neutro `MovimientoBancario`
+
+Lo emite el adaptador del proveedor. Es la frontera: cambiar de proveedor es
+escribir otro adaptador que produzca esto. Lo que el proveedor no dé con
+certeza queda en `null`; nunca se rellena por inferencia.
+
+| Campo | Tipo | Notas |
+|---|---|---|
+| `idExterno` | string | `'<proveedor>:<id>'`, p. ej. `pluggy:3f2a…`. Clave de idempotencia. |
+| `proveedor` | string | `'pluggy'` |
+| `cuentaId` | string | id de la cuenta en el proveedor |
+| `tipoCuenta` | `'corriente'｜'tarjeta'` | |
+| `sentido` | `'debito'｜'credito'` | Del campo de tipo del proveedor, **no del signo** del importe. |
+| `importeCents` | entero > 0 | Vía `parsearCentavos` de `src/dominio/dinero.js`. |
+| `fechaISO` | string | Tal como llega. |
+| `localDate` | `YYYY-MM-DD` | `fechaLocal(ts, 'America/Sao_Paulo')` de `src/dominio/periodo.js`. |
+| `estado` | `'pendiente'｜'confirmado'` | |
+| `descripcion` | string | Texto del banco. |
+| `metodo` | `'pix'｜'ted'｜'tarjeta'｜'boleto'｜'otro'｜null` | |
+| `contraparte` | `{nombre, documento, clavePix}｜null` | *A confirmar en Fase 4* qué subcampos llegan. |
+| `tarjeta` | `{facturaId, cuota, totalCuotas, fechaCompra}｜null` | Solo en cuentas de tarjeta. |
+| `categoriaProveedor` | string｜null | Solo informativo; **nunca** decide el techo. |
+| `huella` | string | SHA-256 de `cuentaId · importeCents · localDate · descripción normalizada`. |
+| `version` | entero | Sube cuando cambia cualquier campo. |
+| `eliminado` | boolean | El proveedor dejó de devolverlo. |
+
+---
+
+## 3. Pasarela (servidor)
+
+### 3.1 Tablas D1
+
+```sql
+movimientos      (id_externo TEXT PRIMARY KEY, seq INTEGER UNIQUE, version INTEGER,
+                  huella TEXT, eliminado INTEGER, cuerpo_cifrado TEXT, actualizado_en INTEGER)
+conexion         (id INTEGER PRIMARY KEY CHECK (id = 1), estado TEXT, ultima_sync_ok INTEGER,
+                  consentimiento_caduca INTEGER, error_codigo TEXT)
+webhooks_vistos  (id TEXT PRIMARY KEY, recibido_en INTEGER)
+suscripciones_push (endpoint TEXT PRIMARY KEY, p256dh TEXT, auth TEXT)
+bitacora         (seq INTEGER PRIMARY KEY, ts INTEGER, tipo TEXT, codigo TEXT)  -- sin importes ni textos
+```
+
+`seq` crece en cada inserción **o cambio de versión**: es el cursor de la PWA.
+Una fila con la misma `version` no se reescribe: recibir el mismo movimiento N
+veces no cambia nada.
+
+### 3.2 Rutas
+
+| Ruta | Qué hace |
+|---|---|
+| `GET /sync?desde=<seq>` | Filas con `seq > desde`, en orden, por páginas. |
+| `GET /estado` | Estado de la conexión, última sync correcta, caducidad del consentimiento, último error. |
+| `POST /webhook/<token>` | Deduplica por id de evento y **dispara una sincronización**. El cuerpo no se usa como dato. |
+| `POST /emparejar` | Registra la clave pública del dispositivo y devuelve el token de acceso. Solo con código de un solo uso. |
+| `POST /revocar` | Desconecta, vacía D1 y desempareja. |
+| `POST /push/suscribir` | Guarda la suscripción Web Push. |
+| cron | Sondeo horario de respaldo, renovación de apiKey, avisos de caducidad. |
+
+### 3.3 Seguridad
+
+- Secretos (`PLUGGY_CLIENT_ID`, `PLUGGY_CLIENT_SECRET`, claves VAPID) con
+  `wrangler secret`, nunca en el repo.
+- Token de dispositivo de 256 bits; en D1 solo su hash.
+- CORS restringido al origen de la PWA. Todo por HTTPS.
+- **Cifrado en reposo para el dispositivo:** el cuerpo de cada movimiento se cifra
+  con ECDH P-256 + AES-GCM contra la clave pública del iPhone. La clave privada
+  se genera en el teléfono como no exportable y no sale de él. Si alguien lee D1,
+  ve texto cifrado.
+- La bitácora guarda códigos de error y conteos; nunca importes, descripciones ni
+  documentos.
+
+**Límite honesto:** Pluggy y Nubank procesan y guardan estos datos en sus
+servidores. FINC no puede impedirlo; sí garantiza que no se envían a ningún
+servicio de IA, que no se guarda ninguna contraseña bancaria (el consentimiento
+se da en Nubank) y que la conexión se puede revocar.
+
+---
+
+## 4. Lado del iPhone
+
+### 4.1 Esquema v3 (migración aditiva)
+
+Bloque `if (desde < 3)` en `src/datos/motor-idb.js`, igual que el de v2.
+
+- Almacén nuevo **`banco`** (la bandeja): keyPath `idExterno`; índices `estado`,
+  `movementId`. Guarda el `MovimientoBancario` del proveedor **separado** del
+  movimiento de FINC.
+- Estados de la bandeja: `nuevo → contabilizado | interno | liquidacion |
+  conciliado | pendiente | descartado | conflicto`.
+- Campos nuevos en `movements` (sin índice): `origen: 'nubank'`, `externalRef`,
+  `fechaReal`, `editadoManual`.
+- Ajustes nuevos: `banco {pasarelaUrl, cursor, ultimaSyncOk, estadoConexion}`,
+  `cuentasPropias`, `reglasBanco`, `pagadoresNomina`.
+
+### 4.2 Motor de reglas bancarias
+
+Reutiliza el evaluador de `src/dominio/predicados.js` añadiendo operadores
+(`descripcionContiene`, `contraparteEn`, `documentoEn`, `clavePixEn`, `metodoEs`,
+`sentidoEs`, `tipoCuentaEs`, `importeEntre`). Primera coincidencia gana:
+
+| Prioridad | Grupo | Ejemplos de salida |
+|---|---|---|
+| 100–199 | Internos | Pix a una clave propia → `interno`; rescate de Cachinha → `interno` |
+| 200–299 | Operaciones conocidas | Pago de factura → `liquidacion`; aporte a Cachinha → `gasto` RESERVA/`cachinha` (D4); pagador de nómina → `nomina` (D5) |
+| 300–699 | Reglas de categoría del usuario | «IFOOD» → `gasto` RECOMPENSAS/`restaurante` |
+| 700–799 | Reembolsos y ajustes | Estorno → `reembolso` (ingreso informal, D7) |
+| — | Sin coincidencia | `pendiente`: **nunca** una categoría por defecto |
+
+Las salidas solo usan categorías del catálogo existente (`CATALOGO` en
+`src/dominio/categorias.js`) y destinos existentes. No se usa
+`historialComercio`: sería aprendizaje automático.
+
+### 4.3 De la bandeja al libro
+
+```
+sincronizarBanco():  GET /sync → descifrar → guardar en `banco` (idempotente por idExterno)
+                     → avanzar cursor SOLO tras la transacción local → procesarBandeja()
+
+procesarBandeja(), por registro:
+  conciliación (§5)  → si no es `nuevo`, aplicar transición y seguir
+  clasificar         → interno | liquidacion           → marcar; no toca el libro
+                     → gasto                            → registrarGasto(sin aceptaForzado ni confirmado)
+                                                           ok:false → `pendiente` con el veredicto (D3)
+                     → ingreso | reembolso              → registrarIngreso(selección por defecto) (D5, D7)
+                     → nomina                           → enlazar con el ingreso-normal del mes
+                                                           importe distinto → `pendiente`
+                     → pendiente                        → `pendiente`
+  mes cerrado (D8)   → se registra en el mes abierto con `fechaReal` y nota «Corresponde al dd/mm»
+```
+
+Orden en el arranque: `sincronizarBanco()` (si falla, no bloquea) →
+`asegurarPeriodos()` → render. Así, lo que llegue a tiempo cae en su mes antes
+del cierre perezoso.
+
+### 4.4 Edición manual
+
+- `editarMovimiento` y `anularMovimiento` conservan `externalRef`, marcan
+  `editadoManual` y actualizan `movementId` en la bandeja.
+- Anulado por el usuario → bandeja en `descartado`: nunca se reimporta.
+- Si el proveedor cambia un movimiento `editadoManual`, se guarda su versión en la
+  bandeja y se abre un `conflicto` (almacén `conflicts`, ya existente). El libro no
+  se toca.
+
+---
+
+## 5. Conciliación y duplicados
+
+Por cada versión entrante:
+
+| Situación | Resultado |
+|---|---|
+| `idExterno` desconocido y huella sin coincidencias | `nuevo` |
+| Mismo `idExterno`, misma `version` | `sinCambios` |
+| Mismo `idExterno`, cambia solo `estado` o `facturaId` | `actualizarEstado` (el libro no cambia) |
+| Mismo `idExterno`, cambia el importe, sin edición manual, mes abierto | Se rehace vía `editarMovimiento` |
+| Mismo `idExterno`, movimiento con `editadoManual` | `conflicto` |
+| `eliminado` antes de contabilizar o en mes abierto | `cancelado` → `anularMovimiento` |
+| `eliminado` en mes cerrado | `pendiente` |
+| `idExterno` nuevo pero huella igual a otro reciente (el banco lo reemitió con id nuevo) | `posibleDuplicado` → `conflicts` + Pendientes. **Nunca se fusiona solo.** |
+| Huella parecida a un movimiento **manual** del periodo (mismo importe, fecha ±2 días, sin `externalRef`) | Pendientes: «¿es el que apuntaste a mano?» → vincular con un toque |
+
+---
+
+## 6. Tarjeta de crédito
+
+| Estado | Efecto en FINC |
+|---|---|
+| Compra pendiente (factura abierta) | **Cuenta como gasto al verla**, una sola vez |
+| Compra confirmada (`PENDING → POSTED`, recibe `facturaId`) | Solo cambia el estado en la bandeja |
+| Contabilizada | Tiene `movementId` en el libro |
+| Factura | Se guarda para enlazar; no es un gasto |
+| Pago de factura | `liquidacion`: nunca un segundo gasto; se enlaza a la factura si hay `facturaId` |
+| Cuota *n/m* | Cada cuota en el mes de su factura (D6) |
+| Reembolso / estorno | Ingreso informal (D7) |
+| Cancelación (desaparece) | Ver §5 |
+
+*A confirmar en Fase 4:* que `PENDING → POSTED` conserva el id, si las cuotas
+futuras llegan por adelantado y el signo de los importes en cuentas de tarjeta.
+
+---
+
+## 7. Avisos
+
+Web Push sin carga cifrada: solo una plantilla y conteos, nunca cifras.
+Plantillas: `RESUMEN_DIARIO`, `RESUMEN_SEMANAL`, `INTEGRACION_FALLA`,
+`REAUTORIZAR` (30, 7 y 1 días antes de que caduque el consentimiento). El
+manejador `push` de `sw.js` ya existe. Requiere iOS 16.4+ y la app añadida a la
+pantalla de inicio.
+
+---
+
+## 8. Modelo de amenazas (resumen)
+
+| Amenaza | Mitigación |
+|---|---|
+| Robo del secreto de Pluggy | Solo en secretos del Worker; nunca en el teléfono ni en el repo |
+| Llamadas ajenas a la pasarela | Token de dispositivo y CORS |
+| Webhook falsificado | Solo dispara una sincronización contra la API; su cuerpo no es dato |
+| Lectura de D1 | Cuerpos cifrados para la clave del dispositivo |
+| Fugas en logs | Bitácora sin importes ni textos |
+| Teléfono desbloqueado ajeno | Igual que hoy (datos en claro por decisión previa; `boveda.js` disponible) |
+
+---
+
+## 9. Prometido vs. real (se completa en la Fase 4)
+
+| Punto | Documentación | Real |
+|---|---|---|
+| Frecuencia de refresco de Meu Pluggy | 24 h | — |
+| Webhooks en uso personal | Dudoso | — |
+| `PENDING → POSTED` conserva id | Sí (update con `billId`) | — |
+| Contraparte de Pix (nombre / documento / clave) | Parcial | — |
+| Cuotas por adelantado | — | — |
+| Histórico disponible | ~12 meses | — |
+| Signo del importe por tipo de cuenta | — | — |
+| Movimientos de Cachinha visibles | — | — |
+| Caducidad del consentimiento | 1 año | — |

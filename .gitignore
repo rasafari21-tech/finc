@@ -13,3 +13,9 @@ desktop.ini
 # Temporales
 *.log
 *.tmp
+
+# Integracion bancaria: historial local de la sonda (huellas, nunca al repo)
+# y secretos de desarrollo del Worker
+pasarela/herramientas/.sonda-local/
+pasarela/.dev.vars
+.env

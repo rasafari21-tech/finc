@@ -5,8 +5,9 @@
   "type": "module",
   "description": "PWA offline-first de auditoria financiera personal. Sin dependencias: Node solo se usa para ejecutar los tests del motor financiero.",
   "scripts": {
-    "test": "node --test \"test/*.test.js\"",
+    "test": "node --test \"test/*.test.js\" \"pasarela/test/*.test.js\"",
     "servir": "python -m http.server 8000",
-    "empaquetar": "python tools/empaquetar.py"
+    "empaquetar": "python tools/empaquetar.py",
+    "sonda": "node pasarela/herramientas/sonda.js"
   }
 }
