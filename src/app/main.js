@@ -246,7 +246,9 @@ function render(s) {
   const listo = hayImporte && (esIngreso || Boolean(s.captura.bucket));
 
   raiz.innerHTML = `
-    ${s.banda ? `<div class="banda ${esc(s.banda.clase)}">${esc(s.banda.texto)}</div>` : ''}
+    ${s.banda ? `<div class="banda ${esc(s.banda.clase)}">${esc(s.banda.texto)}${
+      s.banda.accion ? ` <button data-accion="${esc(s.banda.accion)}" style="font-weight:700;text-decoration:underline">${esc(s.banda.boton ?? 'OK')}</button>` : ''
+    }</div>` : ''}
     ${cabecera(s.periodo, s)}
 
     <div class="zona-lectura">
@@ -277,10 +279,11 @@ function render(s) {
     </div>`;
 
   // Si el foco está en un campo de la hoja, se guarda para devolverlo tras repintar.
-  const enfocado = capaHojas.contains(document.activeElement) ? document.activeElement?.dataset?.campo : null;
+  const activo = typeof document !== 'undefined' ? document.activeElement : null;
+  const enfocado = activo && capaHojas.contains?.(activo) ? activo.dataset?.campo : null;
   capaHojas.innerHTML = s.hoja ? renderHoja(s) : '';
   restaurarBorradores();
-  if (enfocado) capaHojas.querySelector(`[data-campo="${enfocado}"]`)?.focus({ preventScroll: true });
+  if (enfocado) capaHojas.querySelector?.(`[data-campo="${enfocado}"]`)?.focus?.({ preventScroll: true });
   sincronizarFoco(s.hoja?.tipo ?? null);
   capaBrindis.innerHTML = s.brindis
     ? `<div class="brindis"><span>${esc(s.brindis.texto)}</span>
@@ -339,7 +342,7 @@ function renderHoja(s) {
     case 'categorias':
       return hojaCategorias({ bucket: s.captura.bucket, modo: s.captura.modo });
     case 'ajustes':
-      return hojaAjustes({ ajustes: s.ajustes, estadisticas: h.estadisticas, boveda, banco: s.banco, configBanco: s.configBanco });
+      return hojaAjustes({ ajustes: s.ajustes, estadisticas: h.estadisticas, boveda, banco: s.banco, configBanco: s.configBanco, version: VERSION_APP });
     case 'pendiente':
       return hojaPendiente({ ...h, ajustes: s.ajustes, quedan: s.banco?.pendientes ?? 1 });
     case 'fondos':
@@ -862,6 +865,17 @@ const acciones = {
   },
 
   // --- importación bancaria ------------------------------------------
+  /** Activa la versión nueva que espera y recarga. Solo tras un toque: nunca a mitad de teclear. */
+  'actualizar-app'() {
+    const espera = registroSW?.waiting;
+    if (!espera) {
+      location.reload();
+      return;
+    }
+    navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
+    espera.postMessage({ type: 'ACTIVAR_AHORA' });
+  },
+
   async 'banco-pendiente'() {
     await abrirPendiente();
   },
@@ -1274,7 +1288,7 @@ function recordarBorrador(evento) {
 function restaurarBorradores() {
   for (const campo of CAMPOS_CON_BORRADOR) {
     if (borradores[campo] === undefined) continue;
-    const el = capaHojas.querySelector(`[data-campo="${campo}"]`);
+    const el = capaHojas.querySelector?.(`[data-campo="${campo}"]`);
     if (el && el.value !== borradores[campo]) el.value = borradores[campo];
   }
 }
@@ -1305,17 +1319,29 @@ capaHojas.addEventListener('input', (evento) => {
 estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
+/** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
+export const VERSION_APP = 'v16';
+
+let registroSW = null;
+
+function avisarVersionNueva() {
+  estado.set({ banda: { clase: '', texto: 'Hay una versión nueva de FINC.', accion: 'actualizar-app', boton: 'Actualizar ahora' } });
+}
+
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('./sw.js').then((reg) => {
+    registroSW = reg;
+    // Una versión que ya esperaba de una apertura anterior.
+    if (reg.waiting && navigator.serviceWorker.controller) avisarVersionNueva();
     reg.addEventListener('updatefound', () => {
       const nuevo = reg.installing;
       nuevo?.addEventListener('statechange', () => {
-        if (nuevo.state === 'installed' && navigator.serviceWorker.controller) {
-          estado.set({
-            banda: { clase: '', texto: 'Nueva versión lista. Cierra y vuelve a abrir para actualizar.' },
-          });
-        }
+        if (nuevo.state === 'installed' && navigator.serviceWorker.controller) avisarVersionNueva();
       });
+    });
+    // Al volver a primer plano, mirar si hay versión nueva.
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) reg.update().catch(() => null);
     });
   }).catch(() => {
     /* sin service worker se sigue funcionando, solo sin precarga offline */
