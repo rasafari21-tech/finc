@@ -276,7 +276,11 @@ function render(s) {
       </button>
     </div>`;
 
+  // Si el foco está en un campo de la hoja, se guarda para devolverlo tras repintar.
+  const enfocado = capaHojas.contains(document.activeElement) ? document.activeElement?.dataset?.campo : null;
   capaHojas.innerHTML = s.hoja ? renderHoja(s) : '';
+  restaurarBorradores();
+  if (enfocado) capaHojas.querySelector(`[data-campo="${enfocado}"]`)?.focus({ preventScroll: true });
   sincronizarFoco(s.hoja?.tipo ?? null);
   capaBrindis.innerHTML = s.brindis
     ? `<div class="brindis"><span>${esc(s.brindis.texto)}</span>
@@ -955,14 +959,19 @@ const acciones = {
   },
 
   async 'banco-emparejar'() {
-    const url = capaHojas.querySelector('[data-campo="pasarelaUrl"]')?.value ?? '';
-    const codigo = capaHojas.querySelector('[data-campo="pasarelaCodigo"]')?.value ?? '';
+    const url = capaHojas.querySelector('[data-campo="pasarelaUrl"]')?.value || borradores.pasarelaUrl || '';
+    const codigo = capaHojas.querySelector('[data-campo="pasarelaCodigo"]')?.value || borradores.pasarelaCodigo || '';
+    if (!url.trim() || !codigo.trim()) {
+      brindar(!url.trim() ? 'Falta la dirección de la pasarela.' : 'Falta el código de emparejar.');
+      return;
+    }
     const r = await pasarela.emparejar(url, codigo);
     if (!r.ok) {
-      const textos = { URL_INVALIDA: 'La dirección debe empezar por https://', CODIGO_INVALIDO: 'El código no coincide con el de la pasarela.', SIN_RED: 'Sin conexión con la pasarela.' };
+      const textos = { URL_INVALIDA: 'Esa dirección no parece la de tu pasarela (…workers.dev).', CODIGO_INVALIDO: 'El código no coincide con el de la pasarela.', SIN_RED: 'Sin conexión con la pasarela.' };
       brindar(textos[r.codigo] ?? `No se pudo emparejar (${r.codigo}).`);
       return;
     }
+    olvidarBorradores('pasarelaUrl', 'pasarelaCodigo');
     brindar('iPhone emparejado. Trayendo movimientos…');
     await cargarBanco();
     abrirHoja({ tipo: 'ajustes', estadisticas: await repo.estadisticas() });
@@ -988,6 +997,7 @@ const acciones = {
       return;
     }
     await banco.config.agregarCuenta({ banco: ispb, titular, cuenta, alias: titular || null });
+    olvidarBorradores('cpIspb', 'cpTitular', 'cpCuenta');
     await despuesDeConfig('Cuenta propia añadida.');
   },
 
@@ -1245,6 +1255,37 @@ capaHojas.addEventListener('change', async (evento) => {
 });
 
 let tecleoHistorial = null;
+/**
+ * Borradores de los campos de la importación bancaria.
+ *
+ * La hoja se vuelve a dibujar con cada cambio de estado (al volver a primer
+ * plano, al sincronizar…). Sin esto, salir a copiar la dirección de la pasarela
+ * y volver borraba lo escrito. Viven solo en memoria: el código de emparejar
+ * nunca se guarda.
+ */
+const CAMPOS_CON_BORRADOR = ['pasarelaUrl', 'pasarelaCodigo', 'cpBanco', 'cpIspb', 'cpTitular', 'cpCuenta', 'bancoTexto'];
+const borradores = {};
+
+function recordarBorrador(evento) {
+  const campo = evento.target.dataset?.campo;
+  if (CAMPOS_CON_BORRADOR.includes(campo)) borradores[campo] = evento.target.value;
+}
+
+function restaurarBorradores() {
+  for (const campo of CAMPOS_CON_BORRADOR) {
+    if (borradores[campo] === undefined) continue;
+    const el = capaHojas.querySelector(`[data-campo="${campo}"]`);
+    if (el && el.value !== borradores[campo]) el.value = borradores[campo];
+  }
+}
+
+function olvidarBorradores(...campos) {
+  for (const c of campos) delete borradores[c];
+}
+
+capaHojas.addEventListener('input', recordarBorrador);
+capaHojas.addEventListener('change', recordarBorrador);
+
 capaHojas.addEventListener('input', (evento) => {
   if (evento.target.dataset?.campo !== 'buscaHistorial') return;
   clearTimeout(tecleoHistorial);
