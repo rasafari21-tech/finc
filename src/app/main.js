@@ -1320,7 +1320,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-export const VERSION_APP = 'v20';
+export const VERSION_APP = 'v21';
 
 let registroSW = null;
 let recargaPendiente = false;

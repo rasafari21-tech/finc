@@ -6,7 +6,7 @@
  * es la fuente de verdad y el dominio nunca sale del dispositivo.
  */
 
-const VERSION = 'v20';
+const VERSION = 'v21';
 const SHELL = `shell-${VERSION}`;
 const ASSETS = `assets-${VERSION}`;
 
@@ -195,10 +195,11 @@ function textoDeAviso(a) {
       return ['Resumen de Nubank', `Ayer: ${n(a.nuevos, 'movimiento', 'movimientos')}${a.porDecidir ? `, ${a.porDecidir} por clasificar` : ''}.`, a.porDecidir ? 'pendientes' : ''];
     case 'RESUMEN_SEMANAL':
       return ['Tu semana con Nubank', `${n(a.nuevos, 'movimiento', 'movimientos')}${a.porDecidir ? `, ${a.porDecidir} por clasificar` : ''}.`, a.porDecidir ? 'pendientes' : ''];
+    // El iPhone ya muestra «finc» como nombre de la app: el título no lo repite.
     case 'PRUEBA':
-      return ['finc', 'Los avisos de Nubank funcionan.', ''];
+      return ['Avisos activados', 'Los movimientos de Nubank te avisarán aquí.', ''];
     default:
-      return ['finc', 'Tienes algo pendiente.', ''];
+      return ['Tienes algo pendiente', 'Abre la app para revisarlo.', ''];
   }
 }
 
