@@ -207,6 +207,15 @@ Orden en el arranque: `sincronizarBanco()` (si falla, no bloquea) →
 `asegurarPeriodos()` → render. Así, lo que llegue a tiempo cae en su mes antes
 del cierre perezoso.
 
+**Destinos.** En los techos con destinos (Inversión, Recompensas), un gasto
+importado con categoría pero sin destino va al destino «Otro» de ese techo con
+«Categoría: comercio» como texto: es la convención de FINC, que no se cambia.
+Reserva tiene destino único y lo pone `registrarGasto`.
+
+Código: `src/app/banco.js` (`recibir`, `procesar`, `pendientes`, `resolver`,
+`resumen`). «Recordar» al resolver crea una regla explícita (por CNPJ del
+comercio, documento de la otra parte o descripción) y reprocesa los pendientes.
+
 ### 4.4 Edición manual
 
 - `editarMovimiento` y `anularMovimiento` conservan `externalRef`, marcan
