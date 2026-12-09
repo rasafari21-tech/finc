@@ -139,21 +139,45 @@ Bloque `if (desde < 3)` en `src/datos/motor-idb.js`, igual que el de v2.
 
 ### 4.2 Motor de reglas bancarias
 
-Reutiliza el evaluador de `src/dominio/predicados.js` añadiendo operadores
-(`descripcionContiene`, `contraparteEn`, `documentoEn`, `clavePixEn`, `metodoEs`,
-`sentidoEs`, `tipoCuentaEs`, `importeEntre`). Primera coincidencia gana:
+Código en `src/dominio/banco/` (puro, sin I/O): `propios.js` (configuración y
+validación), `reglas-banco.js` (reglas como datos) y `clasificar.js`. Reutiliza el
+evaluador de `src/dominio/predicados.js`, ampliado con operadores bancarios
+(`descripcionContiene`, `sentidoEs`, `metodoEs`, `tipoCuentaEs`, `operacionEs`,
+`categoriaProveedorEn`, `documentoContraparteEn`, `cuentaContraparteEn`,
+`bancoContraparteEn`, `comercioCnpjEn`, `importeEntre`, `mismaPersona`).
+Primera coincidencia gana:
 
-| Prioridad | Grupo | Ejemplos de salida |
-|---|---|---|
-| 100–199 | Internos | Pix a una clave propia → `interno`; rescate de Cachinha → `interno` |
-| 200–299 | Operaciones conocidas | Pago de factura → `liquidacion`; aporte a Cachinha → `gasto` RESERVA/`cachinha` (D4); pagador de nómina → `nomina` (D5) |
-| 300–699 | Reglas de categoría del usuario | «IFOOD» → `gasto` RECOMPENSAS/`restaurante` |
-| 700–799 | Reembolsos y ajustes | Estorno → `reembolso` (ingreso informal, D7) |
-| — | Sin coincidencia | `pendiente`: **nunca** una categoría por defecto |
+| Regla | Prioridad | Condición | Resultado |
+|---|---|---|---|
+| B-101 | 101 | inversión + crédito + «resgate» | `interno` (rescate de Caixinha, D4) |
+| B-105 | 105 | el banco muestra tu mismo documento a los dos lados | `interno` |
+| B-110 | 110 | documento de la otra parte en tus documentos propios | `interno` |
+| B-111 | 111 | banco + cuenta de la otra parte en tus cuentas propias | `interno` |
+| B-150 | 150 | el banco dice «Same person transfer» pero no coincide con tus datos | `pendiente` |
+| B-201 | 201 | inversión + débito + «aplicação» | `gasto` del techo de Caixinha (Reserva por defecto) con destino `cachinha` (D4) |
+| B-210 | 210 | débito en cuenta + «pagamento de fatura»… | `liquidacion` |
+| B-211 | 211 | débito «Credit card payment» a tu banco (ISPB Nubank) | `liquidacion` |
+| B-212 | 212 | crédito en la cuenta de tarjeta + «pagamento» | `liquidacion` |
+| B-215 | 215 | débito «Credit card payment» a otro banco | `pendiente` (esas compras no se importan) |
+| B-220 | 220 | crédito de un pagador marcado como nómina | `nomina` (D5) |
+| *tuyas* | 300–699 | lo que definas | `gasto` / `ingreso` / … con categorías y destinos existentes |
+| B-701 | 701 | crédito + «estorno», «reembolso», «devolução» | `reembolso` → ingreso informal (D7) |
+| B-710 | 710 | crédito «Cashback» | `ingreso` informal |
+| B-801 | 801 | Pix recibido de un tercero | `ingreso` informal (D5) |
+| — | — | nada coincide | `pendiente`: **nunca** una categoría por defecto |
 
-Las salidas solo usan categorías del catálogo existente (`CATALOGO` en
-`src/dominio/categorias.js`) y destinos existentes. No se usa
-`historialComercio`: sería aprendizaje automático.
+Las reglas del usuario se validan (techo, categoría del catálogo, destino de
+ajustes, operadores conocidos); una inválida no se aplica y se informa. Su
+prioridad siempre cae en 300–699, así que no pueden saltarse los internos ni las
+operaciones conocidas. No se usa `historialComercio`: sería aprendizaje.
+
+**Límite:** Pluggy no envía la clave Pix de la otra parte. Las claves Pix se
+pueden guardar en la configuración, pero hoy las cuentas propias se reconocen
+por documento y por banco + cuenta.
+
+**Con los datos reales (365 movimientos, sin configuración):** 142 pendientes
+(gastos sin regla), 125 ingresos de terceros, 48 aportes a Caixinha, 46 internos
+(34 rescates + 12 entre cuentas propias), 3 reembolsos, 1 liquidación.
 
 ### 4.3 De la bandeja al libro
 
