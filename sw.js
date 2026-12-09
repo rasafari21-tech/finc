@@ -6,7 +6,7 @@
  * es la fuente de verdad y el dominio nunca sale del dispositivo.
  */
 
-const VERSION = 'v22';
+const VERSION = 'v23';
 const SHELL = `shell-${VERSION}`;
 const ASSETS = `assets-${VERSION}`;
 
@@ -42,6 +42,7 @@ const PRECARGA = [
   './src/dominio/informales.js',
   './src/dominio/destinos.js',
   './src/dominio/sobrante.js',
+  './src/dominio/ciclo.js',
   './src/dominio/banco/clasificar.js',
   './src/dominio/banco/propios.js',
   './src/dominio/banco/reglas-banco.js',

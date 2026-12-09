@@ -78,7 +78,8 @@ export function crearBanco(repo, comandos, reloj) {
   async function ubicacion(mov) {
     const abierto = await comandos.periodoActual();
     const ts = Date.parse(mov.fechaISO);
-    if (periodoDeFecha(mov.localDate) === abierto.id && Number.isFinite(ts) && ts <= reloj.ahora()) {
+    const delAbierto = periodoDeFecha(mov.localDate) === abierto.id || (abierto.inicio && mov.localDate >= abierto.inicio);
+    if (delAbierto && Number.isFinite(ts) && ts <= reloj.ahora()) {
       return { ts, localDate: mov.localDate, periodId: abierto.id, fechaReal: null, nota: '' };
     }
     return {
@@ -287,6 +288,20 @@ export function crearBanco(repo, comandos, reloj) {
         if (r.resultado.tipo === 'reposicion') return anotar(reg, 'reposicion', c.ruleId, extra);
         if (r.resultado.tipo === 'enlazar') return anotar(reg, 'conciliado', 'ENLAZADO_CON_MANUAL', { ...extra, movementId: r.resultado.movementId });
         return anotar(reg, 'pendiente', r.resultado.motivo, { ...extra, opciones: r.resultado.opciones, candidatos: r.resultado.candidatos });
+      }
+
+      case 'adelanto': {
+        // D14: el sueldo llega desde Caixa. Si cae en los últimos días del mes
+        // y el ciclo está activo, el mes siguiente empieza hoy. Después entra
+        // como ingreso y llena las metas en el orden elegido.
+        const ajustes = await repo.ajustes();
+        if (ajustes?.ciclo?.activo) await comandos.iniciarCicloAnticipado(mov.localDate);
+        const comoIngreso = { ...c, accion: 'ingreso', categoryId: 'nomina' };
+        if (!reg.ignorarManual) {
+          const cand = await candidatosManuales(mov, { excluir: reg.manualesDescartados ?? [] });
+          if (cand.length) return anotar(reg, 'pendiente', 'POSIBLE_MANUAL', { clasificacion: comoIngreso, candidatos: cand.map((x) => x.id), candidatosInfo: cand });
+        }
+        return registrarEnLibro(reg, comoIngreso, {});
       }
 
       case 'nomina': {
@@ -572,6 +587,9 @@ export function crearBanco(repo, comandos, reloj) {
         const esta = lista.some((d) => d.bucket === bucket && d.destinoId === destinoId);
         return { caixinha: { destinos: esta ? lista.filter((d) => !(d.bucket === bucket && d.destinoId === destinoId)) : [...lista, { bucket, destinoId }] } };
       }),
+
+    /** D14: bancos desde los que llega el adelanto del sueldo (vacío = sin ciclo). */
+    fijarAdelanto: (bancos) => guardarConfig(() => ({ adelanto: { bancos } })),
 
     agregarPagadorNomina: (documento) => guardarConfig((c) => ({ pagadoresNomina: [...(c.pagadoresNomina ?? []), documento] })),
 

@@ -366,7 +366,9 @@ export function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco,
     <h2>Ajustes</h2>
 
     <h3>Ingreso mensual normal</h3>
-    <p style="font-size:13px">Entra solo cada día 1 y se reparte ${p.ESENCIALES / 100}/${p.INVERSION / 100}/${p.RESERVA / 100}/${p.RECOMPENSAS / 100}. No hace falta teclearlo cada mes.</p>
+    <p style="font-size:13px">${ajustes.ciclo?.activo
+      ? `Es tu meta del mes, repartida ${p.ESENCIALES / 100}/${p.INVERSION / 100}/${p.RESERVA / 100}/${p.RECOMPENSAS / 100}. Con el sueldo en partes no entra solo: se llena con lo que cobras.`
+      : `Entra solo cada día 1 y se reparte ${p.ESENCIALES / 100}/${p.INVERSION / 100}/${p.RESERVA / 100}/${p.RECOMPENSAS / 100}. No hace falta teclearlo cada mes.`}</p>
     <div class="campo">
       <label for="ing-normal">Cuánto ingresas al mes, normalmente</label>
       <input id="ing-normal" type="text" inputmode="decimal" data-campo="ingresoNormal"
@@ -377,6 +379,8 @@ export function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco,
     <div class="botones" style="margin-top:0">
       <button class="btn principal" data-accion="guardar-ingreso-normal">Guardar ingreso normal</button>
     </div>
+
+    ${seccionCiclo(ajustes)}
 
     ${seccionNubank({ banco, config: configBanco, ajustes, urlPorDefecto })}
 
@@ -1174,3 +1178,20 @@ export function seccionNubank({ banco, config, ajustes, urlPorDefecto }) {
     ${caixinhaHtml}
     ${reglasHtml}`;
 }
+
+/** Sueldo en partes (D14): interruptor y resumen de cómo se llena el mes. */
+export function seccionCiclo(ajustes) {
+  const c = ajustes?.ciclo ?? {};
+  const meta = c.metaCents || ajustes?.ingresoNormal?.montoCents || 0;
+  const orden = (c.orden ?? ['RESERVA', 'INVERSION', 'RECOMPENSAS', 'ESENCIALES']).map((b) => ETIQUETAS[b]).join(' → ');
+  return `
+    <h3>Sueldo en partes</h3>
+    <div class="interruptor">
+      <span class="txt">Mi sueldo llega en partes (adelanto desde Caixa)</span>
+      <button class="palanca" data-accion="alternar-ciclo" aria-pressed="${Boolean(c.activo)}" aria-label="Sueldo en partes"></button>
+    </div>
+    <p style="font-size:13px">${c.activo
+      ? `El ingreso fijo del día 1 ya no entra solo. Lo que cobras llena la meta de ${meta ? formatear(meta) : 'tu ingreso mensual (ponlo arriba)'} en este orden: ${esc(orden)}. Lo que pase de la meta es ingreso informal. Si el adelanto de Caixa llega desde el día ${c.diaAdelanto ?? 25}, el mes nuevo empieza ese día.`
+      : 'Actívalo si cobras un adelanto desde Caixa al final del mes y el resto después: el mes empezará con el adelanto y cada ingreso irá llenando tu meta mensual.'}</p>`;
+}
+

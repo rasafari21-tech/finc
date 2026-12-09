@@ -8,7 +8,8 @@
 
 import { formatear, porcentaje, MONEDA } from '../dominio/dinero.js';
 import { ORDEN, ETIQUETAS } from '../dominio/buckets.js';
-import { margen, ritmo, diasEnPeriodo, diaDeFecha, nombrePeriodo } from '../dominio/periodo.js';
+import { margen, nombrePeriodo } from '../dominio/periodo.js';
+import { ritmoDelCiclo, diaDelCiclo } from '../dominio/ciclo.js';
 
 /** Escapa texto que viene del usuario antes de inyectarlo en el HTML. */
 export function esc(texto) {
@@ -27,7 +28,7 @@ export function barraTecho(periodo, bucket, fechaHoy) {
   const disponible = margen(periodo, bucket);
   const rebasado = disponible < 0;
   const pct = techo > 0 ? Math.min(100, (gastado / techo) * 100) : 0;
-  const ritmoPct = techo > 0 ? ritmo(periodo.id, fechaHoy) * 100 : 0;
+  const ritmoPct = techo > 0 ? ritmoDelCiclo(periodo, fechaHoy) * 100 : 0;
 
   return `
     <button class="techo" data-accion="detalle-techo" data-bucket="${bucket}"
@@ -147,8 +148,8 @@ export function filaMovimiento(mov, categorias, tocable = false) {
 }
 
 export function cabecera(periodo, estado) {
-  const dia = diaDeFecha(estado.fecha);
-  const dias = diasEnPeriodo(periodo.id);
+  // Día del ciclo: con un adelanto (D14) el mes puede empezar antes del día 1.
+  const { dia, total: dias } = diaDelCiclo(periodo, estado.fecha);
   const hayAlerta = Boolean(estado.diagnostico) || Boolean(estado.sobrantePendiente);
 
   return `

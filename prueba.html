@@ -545,6 +545,7 @@ const { crearRepo } = __req('src/datos/repo.js');
 const { crearComandos } = __req('src/app/comandos.js');
 const { crearBanco } = __req('src/app/banco.js');
 const { crearPasarela, PASARELA_POR_DEFECTO } = __req('src/app/pasarela.js');
+const { ISPB_CAIXA } = __req('src/dominio/banco/propios.js');
 const { relojReal } = __req('src/app/reloj.js');
 const { crearEstado, capturaVacia } = __req('src/app/estado.js');
 
@@ -1402,6 +1403,17 @@ const acciones = {
     espera.postMessage({ type: 'ACTIVAR_AHORA' });
   },
 
+  /** Sueldo en partes (D14). */
+  async 'alternar-ciclo'(_el, s) {
+    const activo = !s.ajustes?.ciclo?.activo;
+    await comandos.configurarCiclo({ activo });
+    await banco.config.fijarAdelanto(activo ? [ISPB_CAIXA] : []);
+    await refrescar();
+    abrirHoja({ tipo: 'ajustes', estadisticas: await repo.estadisticas() });
+    brindar(activo ? 'Sueldo en partes activado.' : 'Sueldo en partes desactivado: vuelve el ingreso fijo del día 1.');
+    if (await pasarela.emparejada()) pasarela.subirConfig().catch(() => null);
+  },
+
   async 'banco-pendiente'() {
     await abrirPendiente();
   },
@@ -1846,7 +1858,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-const VERSION_APP = 'v22';
+const VERSION_APP = 'v23';
 
 let registroSW = null;
 let recargaPendiente = false;
@@ -3386,13 +3398,14 @@ __m['src/app/comandos.js'] = function (__e, __req) {
 
 const { nuevoId } = __req('src/datos/esquema.js');
 const { ORDEN, ceros, FONDO_AHORRO, CARTERA_INVERSION, RESERVA } = __req('src/dominio/buckets.js');
-const { crearPeriodo, periodoDe, fechaLocal, recalcularTotales, diasEnPeriodo } = __req('src/dominio/periodo.js');
+const { crearPeriodo, periodoDe, fechaLocal, recalcularTotales, diasEnPeriodo, siguientePeriodo, diaDeFecha, periodoDeFecha } = __req('src/dominio/periodo.js');
 const { repartirIngreso } = __req('src/dominio/reparto.js');
 const { evaluarMovimiento, aplicarVeredicto, sugerirDestino, medianaDe } = __req('src/dominio/clasificador.js');
 const { periodosPendientes, planificarCierre, planificarIngresoNormal } = __req('src/dominio/cierre.js');
 const { diagnosticar, redactarAlerta } = __req('src/dominio/diagnostico.js');
 const { POR_ID: CATEGORIAS } = __req('src/dominio/categorias.js');
 const { distribuirInformal, limpiarSeleccion } = __req('src/dominio/informales.js');
+const { metasDe, llenarMetas, ORDEN_LLENADO_POR_DEFECTO, DIA_ADELANTO_POR_DEFECTO } = __req('src/dominio/ciclo.js');
 const { validarDestino, destinoAutomatico, categoriaDe, destinosDe, } = __req('src/dominio/destinos.js');
 // destinoAutomatico se usa para rellenar el destino unico de Reserva.
 const { crearSobrante, resolverSobrante: resolverRegistro, sobranteProyectado,
@@ -3509,6 +3522,17 @@ function crearComandos(repo, reloj) {
     };
   }
 
+  /**
+   * Con un ciclo anticipado (D14), el periodo abierto puede haber empezado antes
+   * del día 1 de su mes. Lo fechado desde su inicio le pertenece.
+   */
+  function alinearAlAbierto(mov, periodo) {
+    if (mov.periodId !== periodo.id && periodo.inicio && mov.localDate >= periodo.inicio && mov.periodId < periodo.id) {
+      mov.periodId = periodo.id;
+    }
+    return mov;
+  }
+
   const comandos = {
     /**
      * Arranque: crea el almacen si hace falta y ejecuta los cierres pendientes.
@@ -3529,6 +3553,10 @@ function crearComandos(repo, reloj) {
     /** Devuelve el periodo abierto, creandolo si no existe. */
     async periodoActual() {
       const idActual = reloj.periodo();
+      // Ciclo anticipado (D14): el mes nuevo ya está abierto aunque el
+      // calendario siga en el anterior.
+      const abierto = await repo.periodoAbierto();
+      if (abierto && abierto.id > idActual) return abierto;
       let p = await repo.periodo(idActual);
       if (!p) {
         const ajustes = await repo.ajustes();
@@ -3603,6 +3631,9 @@ function crearComandos(repo, reloj) {
     /** Ingreso mensual normal al abrir el periodo (§14). */
     async aplicarIngresoNormalSiProcede(periodo) {
       const ajustes = await repo.ajustes();
+      // Con el ciclo de sueldo en partes (D14) el dinero entra cuando llega de
+      // verdad: el ingreso fijo del día 1 no se aplica.
+      if (ajustes?.ciclo?.activo) return periodo;
       const plan = planificarIngresoNormal(periodo, ajustes?.ingresoNormal);
       if (!plan) return periodo;
 
@@ -3668,6 +3699,45 @@ function crearComandos(repo, reloj) {
       return { ok: true, montoCents };
     },
 
+    /**
+     * Ciclo anticipado (D14): llega el adelanto del sueldo en los últimos días
+     * del mes. Se cierra el mes abierto con el cierre de siempre y el siguiente
+     * empieza hoy. El cierre perezoso del día 1 ya no tiene nada que cerrar.
+     *
+     * @param {string} fecha  YYYY-MM-DD local del adelanto
+     */
+    async iniciarCicloAnticipado(fecha) {
+      const ajustes = await repo.ajustes();
+      if (!ajustes?.ciclo?.activo) return { ok: false, codigo: 'CICLO_INACTIVO' };
+      const abierto = await comandos.periodoActual();
+      if (abierto.id !== periodoDeFecha(fecha)) return { ok: false, codigo: 'YA_ANTICIPADO', periodo: abierto };
+      if (diaDeFecha(fecha) < (ajustes.ciclo.diaAdelanto ?? DIA_ADELANTO_POR_DEFECTO)) return { ok: false, codigo: 'ANTES_DE_PLAZO' };
+
+      const r = await comandos.cerrarPeriodo(abierto.id);
+      if (!r.aplicado) return { ok: false, codigo: r.motivo ?? 'NO_CERRADO' };
+      const nuevo = await repo.periodo(siguientePeriodo(abierto.id));
+      const conInicio = { ...nuevo, inicio: fecha };
+      await repo.guardarPeriodo(conInicio);
+      await repo.agregarEvento({ tipo: 'CICLO_ANTICIPADO', periodId: conInicio.id, detalle: { inicio: fecha, cerrado: abierto.id } });
+      return { ok: true, periodo: conInicio, cierre: r };
+    },
+
+    /** Activa o desactiva el ciclo de sueldo en partes. */
+    async configurarCiclo({ activo, metaCents, orden, diaAdelanto } = {}) {
+      const ajustes = await repo.ajustes();
+      const ciclo = {
+        ...(ajustes.ciclo ?? {}),
+        activo: Boolean(activo),
+        // Sin meta explícita, se usa siempre el ingreso mensual normal vigente.
+        metaCents: metaCents ?? ajustes.ciclo?.metaCents ?? null,
+        orden: orden ?? ajustes.ciclo?.orden ?? ORDEN_LLENADO_POR_DEFECTO,
+        diaAdelanto: diaAdelanto ?? ajustes.ciclo?.diaAdelanto ?? DIA_ADELANTO_POR_DEFECTO,
+      };
+      await repo.guardarAjustes({ ...ajustes, ciclo });
+      await repo.agregarEvento({ tipo: 'CICLO_CONFIGURADO', detalle: { activo: ciclo.activo, metaCents: ciclo.metaCents } });
+      return ciclo;
+    },
+
     // --- registro de gastos ----------------------------------------------
 
     /**
@@ -3677,7 +3747,7 @@ function crearComandos(repo, reloj) {
     async registrarGasto(cmd) {
       const periodo = await comandos.periodoActual();
       const ajustes = await repo.ajustes();
-      const mov = normalizar(cmd, 'gasto');
+      const mov = alinearAlAbierto(normalizar(cmd, 'gasto'), periodo);
 
       // El destino manda sobre la categoria: es lo que el usuario eligio.
       if (mov.bucket && destinosDe(ajustes, mov.bucket).length > 0) {
@@ -3777,17 +3847,37 @@ function crearComandos(repo, reloj) {
         return { ok: false, veredicto: { tipo: 'DENY', mensaje: 'El importe debe ser mayor que cero.' } };
       }
 
-      const reparto = distribuirInformal(importeCents, periodo, {
-        buckets: limpiarSeleccion(cmd.buckets),
-      });
+      // Ciclo de sueldo en partes (D14): primero se llenan las metas del mes
+      // en el orden elegido; lo que sobre se reparte como informal.
+      const ajustes = await repo.ajustes();
+      const ciclo = ajustes?.ciclo?.activo && !cmd.fueraDeMeta ? ajustes.ciclo : null;
+      let deMeta = ceros();
+      let restoInformal = importeCents;
+      if (ciclo) {
+        const metas = metasDe(ciclo.metaCents || ajustes.ingresoNormal?.montoCents || 0, periodo.pesos ?? ajustes.pesos);
+        const llenado = ceros();
+        // Cuenta como meta ya cumplida lo llenado por el ciclo y también el
+        // ingreso fijo del día 1 si ya se aplicó (activar el ciclo a mitad de
+        // mes no puede contar el sueldo dos veces).
+        for (const a of await repo.asignaciones(periodo.id)) {
+          if ((a.motivo === 'ciclo' || a.motivo === 'ingreso-normal') && llenado[a.bucket] !== undefined) llenado[a.bucket] += a.centavos;
+        }
+        const r = llenarMetas({ importeCents, metas, llenado, orden: ciclo.orden ?? ORDEN_LLENADO_POR_DEFECTO });
+        deMeta = r.partes;
+        restoInformal = r.sobranteCents;
+      }
 
-      const mov = normalizar(
-        { ...cmd, categoryId: cmd.categoryId ?? 'otro-ingreso', claseIngreso: 'informal' },
+      const reparto = restoInformal > 0
+        ? distribuirInformal(restoInformal, periodo, { buckets: limpiarSeleccion(cmd.buckets) })
+        : { partes: ceros(), seleccion: limpiarSeleccion(cmd.buckets) };
+
+      const mov = alinearAlAbierto(normalizar(
+        { ...cmd, categoryId: cmd.categoryId ?? (ciclo && restoInformal < importeCents ? 'nomina' : 'otro-ingreso'), claseIngreso: ciclo && restoInformal < importeCents ? 'ciclo' : 'informal' },
         'ingreso',
-      );
+      ), periodo);
 
       const techos = { ...periodo.techos };
-      for (const b of ORDEN) techos[b] += reparto.partes[b];
+      for (const b of ORDEN) techos[b] += deMeta[b] + reparto.partes[b];
 
       const actualizado = {
         ...periodo,
@@ -3795,23 +3885,25 @@ function crearComandos(repo, reloj) {
         ingresoTotal: (periodo.ingresoTotal ?? 0) + importeCents,
       };
 
+      const asignaciones = [
+        ...ORDEN.filter((b) => deMeta[b] > 0).map((b) => ({ movementId: mov.id, bucket: b, centavos: deMeta[b], motivo: 'ciclo' })),
+        ...ORDEN.filter((b) => reparto.partes[b] > 0).map((b) => ({ movementId: mov.id, bucket: b, centavos: reparto.partes[b], motivo: 'informal' })),
+      ];
+
       await repo.escribirMovimiento({
         mov,
-        asignaciones: ORDEN.filter((b) => reparto.partes[b] > 0).map((b) => ({
-          movementId: mov.id,
-          bucket: b,
-          centavos: reparto.partes[b],
-          motivo: 'informal',
-        })),
+        asignaciones,
         periodo: actualizado,
         evento: {
-          tipo: 'INGRESO_INFORMAL',
+          tipo: ciclo && restoInformal < importeCents ? 'INGRESO_CICLO' : 'INGRESO_INFORMAL',
           periodId: periodo.id,
-          detalle: { importeCents, seleccion: reparto.seleccion, partes: reparto.partes },
+          detalle: { importeCents, deMeta, seleccion: reparto.seleccion, partes: reparto.partes },
         },
       });
 
-      return { ok: true, movimiento: mov, reparto: reparto.partes, detalleReparto: reparto, periodo: actualizado };
+      const total = ceros();
+      for (const b of ORDEN) total[b] = deMeta[b] + reparto.partes[b];
+      return { ok: true, movimiento: mov, reparto: total, deMeta, detalleReparto: reparto, periodo: actualizado };
     },
 
     // --- corregir lo ya registrado --------------------------------------
@@ -4336,7 +4428,8 @@ function crearBanco(repo, comandos, reloj) {
   async function ubicacion(mov) {
     const abierto = await comandos.periodoActual();
     const ts = Date.parse(mov.fechaISO);
-    if (periodoDeFecha(mov.localDate) === abierto.id && Number.isFinite(ts) && ts <= reloj.ahora()) {
+    const delAbierto = periodoDeFecha(mov.localDate) === abierto.id || (abierto.inicio && mov.localDate >= abierto.inicio);
+    if (delAbierto && Number.isFinite(ts) && ts <= reloj.ahora()) {
       return { ts, localDate: mov.localDate, periodId: abierto.id, fechaReal: null, nota: '' };
     }
     return {
@@ -4545,6 +4638,20 @@ function crearBanco(repo, comandos, reloj) {
         if (r.resultado.tipo === 'reposicion') return anotar(reg, 'reposicion', c.ruleId, extra);
         if (r.resultado.tipo === 'enlazar') return anotar(reg, 'conciliado', 'ENLAZADO_CON_MANUAL', { ...extra, movementId: r.resultado.movementId });
         return anotar(reg, 'pendiente', r.resultado.motivo, { ...extra, opciones: r.resultado.opciones, candidatos: r.resultado.candidatos });
+      }
+
+      case 'adelanto': {
+        // D14: el sueldo llega desde Caixa. Si cae en los últimos días del mes
+        // y el ciclo está activo, el mes siguiente empieza hoy. Después entra
+        // como ingreso y llena las metas en el orden elegido.
+        const ajustes = await repo.ajustes();
+        if (ajustes?.ciclo?.activo) await comandos.iniciarCicloAnticipado(mov.localDate);
+        const comoIngreso = { ...c, accion: 'ingreso', categoryId: 'nomina' };
+        if (!reg.ignorarManual) {
+          const cand = await candidatosManuales(mov, { excluir: reg.manualesDescartados ?? [] });
+          if (cand.length) return anotar(reg, 'pendiente', 'POSIBLE_MANUAL', { clasificacion: comoIngreso, candidatos: cand.map((x) => x.id), candidatosInfo: cand });
+        }
+        return registrarEnLibro(reg, comoIngreso, {});
       }
 
       case 'nomina': {
@@ -4831,6 +4938,9 @@ function crearBanco(repo, comandos, reloj) {
         return { caixinha: { destinos: esta ? lista.filter((d) => !(d.bucket === bucket && d.destinoId === destinoId)) : [...lista, { bucket, destinoId }] } };
       }),
 
+    /** D14: bancos desde los que llega el adelanto del sueldo (vacío = sin ciclo). */
+    fijarAdelanto: (bancos) => guardarConfig(() => ({ adelanto: { bancos } })),
+
     agregarPagadorNomina: (documento) => guardarConfig((c) => ({ pagadoresNomina: [...(c.pagadoresNomina ?? []), documento] })),
 
     quitarRegla: (id) => guardarConfig((c) => ({ reglas: (c.reglas ?? []).filter((r) => r.id !== id) })),
@@ -5057,6 +5167,157 @@ function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalThis.fet
   __e.crearPasarela = crearPasarela;
   __e.PASARELA_POR_DEFECTO = PASARELA_POR_DEFECTO;
   __e.ErrorPasarela = ErrorPasarela;
+};
+
+__m['src/dominio/banco/propios.js'] = function (__e, __req) {
+/**
+ * Configuración bancaria del usuario: lo que es suyo y sus reglas.
+ *
+ * Todo lo que aquí se guarda lo escribe el usuario en Ajustes y vive en su
+ * iPhone (almacén `settings`), nunca en el repositorio. Nada se deduce ni se
+ * aprende.
+ *
+ * Movimiento interno = SOLO con una cuenta que el usuario habilitó como propia
+ * (decisión D9). Que un movimiento lleve su CPF no lo vuelve interno: es
+ * ingreso o gasto como cualquier otro.
+ *
+ * Una cuenta propia se identifica por banco (ISPB) y, además, por número de
+ * cuenta o por nombre del titular. Pluggy no envía claves Pix (Fase 4): se
+ * pueden guardar para un proveedor futuro, pero hoy no identifican nada.
+ */
+
+const { ORDEN, RESERVA, INVERSION, RECOMPENSAS } = __req('src/dominio/buckets.js');
+const { POR_ID: CATEGORIAS } = __req('src/dominio/categorias.js');
+const { OPERADORES, soloDigitos } = __req('src/dominio/predicados.js');
+
+/** ISPB de Nu Pagamentos: pagar una factura a este banco es liquidar la tarjeta Nubank. */
+const ISPB_NUBANK = '18236120';
+
+const ACCIONES = ['interno', 'rescate', 'aporte', 'liquidacion', 'gasto', 'ingreso', 'nomina', 'adelanto', 'reembolso', 'pendiente'];
+
+/** ISPB de Banco Inter, para registrar cuentas de Inter sin buscar el número. */
+const ISPB_INTER = '00416968';
+
+/** ISPB de Caixa Econômica Federal: de ahí llega el adelanto del sueldo (D14). */
+const ISPB_CAIXA = '00360305';
+
+/** Las reglas del usuario viven en esta franja: detrás de internos y operaciones conocidas. */
+const PRIORIDAD_USUARIO = { min: 300, max: 599, porDefecto: 500 };
+
+/** Hoy: Inversión, Reserva y Plan de hotel se guardan en Caixinhas (D4). */
+const CAIXINHA_POR_DEFECTO = [
+  { bucket: INVERSION, destinoId: 'cachinha' },
+  { bucket: RESERVA, destinoId: 'cachinha' },
+  { bucket: RECOMPENSAS, destinoId: 'plan-hotel' },
+];
+
+function configuracionPorDefecto() {
+  return {
+    propios: { cuentas: [], clavesPix: [] },
+    pagadoresNomina: [],
+    // Destinos de FINC que se guardan en una Caixinha de Nubank. Un aporte
+    // («Aplicação RDB») solo puede ser uno de estos (decisión D4 revisada).
+    caixinha: { destinos: CAIXINHA_POR_DEFECTO.map((d) => ({ ...d })) },
+    bancosTarjetaPropia: [ISPB_NUBANK],
+    // D14: bancos desde los que llega el adelanto del sueldo. Vacío = sin ciclo.
+    adelanto: { bancos: [] },
+    reglas: [],
+  };
+}
+
+const unicos = (lista) => [...new Set(lista)];
+
+/** Limpia lo que llega de Ajustes: solo dígitos, sin duplicados, techos válidos. */
+function normalizarConfiguracion(config = {}) {
+  const base = configuracionPorDefecto();
+  const p = config.propios ?? {};
+  const cuentas = (p.cuentas ?? [])
+    .map((c) => ({
+      banco: soloDigitos(c?.banco),
+      agencia: soloDigitos(c?.agencia) || null,
+      cuenta: soloDigitos(c?.cuenta) || null,
+      titular: String(c?.titular ?? '').trim() || null,
+      alias: String(c?.alias ?? '').trim() || null,
+    }))
+    .filter((c) => c.banco && (c.cuenta || c.titular));
+  const destinosCaixinha = (config.caixinha?.destinos ?? base.caixinha.destinos)
+    .filter((d) => ORDEN.includes(d?.bucket) && typeof d?.destinoId === 'string' && d.destinoId)
+    .map((d) => ({ bucket: d.bucket, destinoId: d.destinoId }));
+
+  return {
+    propios: {
+      cuentas,
+      clavesPix: unicos((p.clavesPix ?? []).map((k) => String(k ?? '').trim()).filter(Boolean)),
+    },
+    pagadoresNomina: unicos((config.pagadoresNomina ?? []).map(soloDigitos).filter((d) => d.length === 11 || d.length === 14)),
+    caixinha: { destinos: destinosCaixinha },
+    bancosTarjetaPropia: unicos((config.bancosTarjetaPropia ?? base.bancosTarjetaPropia).map(soloDigitos).filter(Boolean)),
+    adelanto: { bancos: unicos((config.adelanto?.bancos ?? []).map(soloDigitos).filter(Boolean)) },
+    reglas: Array.isArray(config.reglas) ? config.reglas : [],
+  };
+}
+
+/** Recorre un AST y devuelve los operadores desconocidos. */
+function operadoresDesconocidos(nodo, salida = []) {
+  if (nodo == null || typeof nodo === 'boolean') return salida;
+  if (typeof nodo !== 'object' || typeof nodo.op !== 'string') {
+    salida.push(String(nodo?.op ?? nodo));
+    return salida;
+  }
+  if (!OPERADORES[nodo.op]) salida.push(nodo.op);
+  if (['and', 'or', 'not'].includes(nodo.op)) for (const a of nodo.args ?? []) operadoresDesconocidos(a, salida);
+  return salida;
+}
+
+/**
+ * Valida una regla del usuario. Una regla inválida no se aplica: nunca se
+ * «arregla» sola ni se le pone una categoría por defecto.
+ *
+ * Forma: { id, nombre, prioridad, activa, cuando: AST, entonces: { accion, bucket?, categoryId?, destinoId? } }
+ */
+function validarReglaUsuario(regla, { destinos } = {}) {
+  const errores = [];
+  if (!regla || typeof regla !== 'object') return { ok: false, errores: ['NO_ES_OBJETO'] };
+  if (typeof regla.id !== 'string' || !regla.id) errores.push('SIN_ID');
+  if (!regla.cuando || typeof regla.cuando !== 'object') errores.push('SIN_CONDICION');
+  else {
+    const raros = operadoresDesconocidos(regla.cuando);
+    if (raros.length) errores.push(`OPERADOR_DESCONOCIDO:${raros.join(',')}`);
+  }
+
+  const e = regla.entonces ?? {};
+  if (!ACCIONES.includes(e.accion)) errores.push('ACCION_INVALIDA');
+
+  if (e.accion === 'gasto') {
+    if (!ORDEN.includes(e.bucket)) errores.push('TECHO_INVALIDO');
+    if (!e.categoryId && !e.destinoId) errores.push('FALTA_CATEGORIA_O_DESTINO');
+  }
+  if (e.categoryId != null && !CATEGORIAS[e.categoryId]) errores.push('CATEGORIA_DESCONOCIDA');
+  if (e.destinoId != null && destinos) {
+    const lista = destinos[e.bucket] ?? [];
+    if (!lista.some((d) => d.id === e.destinoId)) errores.push('DESTINO_DESCONOCIDO');
+  }
+  if (e.accion === 'ingreso' && e.categoryId && CATEGORIAS[e.categoryId]?.grupo !== 'ingreso') errores.push('CATEGORIA_NO_ES_INGRESO');
+
+  return { ok: errores.length === 0, errores };
+}
+
+/** La prioridad del usuario siempre cae en su franja. */
+function prioridadUsuario(p) {
+  const n = Number.isFinite(p) ? p : PRIORIDAD_USUARIO.porDefecto;
+  return Math.max(PRIORIDAD_USUARIO.min, Math.min(PRIORIDAD_USUARIO.max, n));
+}
+
+  __e.configuracionPorDefecto = configuracionPorDefecto;
+  __e.normalizarConfiguracion = normalizarConfiguracion;
+  __e.validarReglaUsuario = validarReglaUsuario;
+  __e.prioridadUsuario = prioridadUsuario;
+  __e.ISPB_NUBANK = ISPB_NUBANK;
+  __e.ACCIONES = ACCIONES;
+  __e.ISPB_INTER = ISPB_INTER;
+  __e.ISPB_CAIXA = ISPB_CAIXA;
+  __e.PRIORIDAD_USUARIO = PRIORIDAD_USUARIO;
+  __e.CAIXINHA_POR_DEFECTO = CAIXINHA_POR_DEFECTO;
 };
 
 __m['src/app/reloj.js'] = function (__e, __req) {
@@ -5851,7 +6112,8 @@ __m['src/ui/componentes.js'] = function (__e, __req) {
 
 const { formatear, porcentaje, MONEDA } = __req('src/dominio/dinero.js');
 const { ORDEN, ETIQUETAS } = __req('src/dominio/buckets.js');
-const { margen, ritmo, diasEnPeriodo, diaDeFecha, nombrePeriodo } = __req('src/dominio/periodo.js');
+const { margen, nombrePeriodo } = __req('src/dominio/periodo.js');
+const { ritmoDelCiclo, diaDelCiclo } = __req('src/dominio/ciclo.js');
 
 /** Escapa texto que viene del usuario antes de inyectarlo en el HTML. */
 function esc(texto) {
@@ -5870,7 +6132,7 @@ function barraTecho(periodo, bucket, fechaHoy) {
   const disponible = margen(periodo, bucket);
   const rebasado = disponible < 0;
   const pct = techo > 0 ? Math.min(100, (gastado / techo) * 100) : 0;
-  const ritmoPct = techo > 0 ? ritmo(periodo.id, fechaHoy) * 100 : 0;
+  const ritmoPct = techo > 0 ? ritmoDelCiclo(periodo, fechaHoy) * 100 : 0;
 
   return `
     <button class="techo" data-accion="detalle-techo" data-bucket="${bucket}"
@@ -5990,8 +6252,8 @@ function filaMovimiento(mov, categorias, tocable = false) {
 }
 
 function cabecera(periodo, estado) {
-  const dia = diaDeFecha(estado.fecha);
-  const dias = diasEnPeriodo(periodo.id);
+  // Día del ciclo: con un adelanto (D14) el mes puede empezar antes del día 1.
+  const { dia, total: dias } = diaDelCiclo(periodo, estado.fecha);
   const hayAlerta = Boolean(estado.diagnostico) || Boolean(estado.sobrantePendiente);
 
   return `
@@ -6498,7 +6760,9 @@ function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco, versio
     <h2>Ajustes</h2>
 
     <h3>Ingreso mensual normal</h3>
-    <p style="font-size:13px">Entra solo cada día 1 y se reparte ${p.ESENCIALES / 100}/${p.INVERSION / 100}/${p.RESERVA / 100}/${p.RECOMPENSAS / 100}. No hace falta teclearlo cada mes.</p>
+    <p style="font-size:13px">${ajustes.ciclo?.activo
+      ? `Es tu meta del mes, repartida ${p.ESENCIALES / 100}/${p.INVERSION / 100}/${p.RESERVA / 100}/${p.RECOMPENSAS / 100}. Con el sueldo en partes no entra solo: se llena con lo que cobras.`
+      : `Entra solo cada día 1 y se reparte ${p.ESENCIALES / 100}/${p.INVERSION / 100}/${p.RESERVA / 100}/${p.RECOMPENSAS / 100}. No hace falta teclearlo cada mes.`}</p>
     <div class="campo">
       <label for="ing-normal">Cuánto ingresas al mes, normalmente</label>
       <input id="ing-normal" type="text" inputmode="decimal" data-campo="ingresoNormal"
@@ -6509,6 +6773,8 @@ function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco, versio
     <div class="botones" style="margin-top:0">
       <button class="btn principal" data-accion="guardar-ingreso-normal">Guardar ingreso normal</button>
     </div>
+
+    ${seccionCiclo(ajustes)}
 
     ${seccionNubank({ banco, config: configBanco, ajustes, urlPorDefecto })}
 
@@ -7307,6 +7573,23 @@ function seccionNubank({ banco, config, ajustes, urlPorDefecto }) {
     ${reglasHtml}`;
 }
 
+/** Sueldo en partes (D14): interruptor y resumen de cómo se llena el mes. */
+function seccionCiclo(ajustes) {
+  const c = ajustes?.ciclo ?? {};
+  const meta = c.metaCents || ajustes?.ingresoNormal?.montoCents || 0;
+  const orden = (c.orden ?? ['RESERVA', 'INVERSION', 'RECOMPENSAS', 'ESENCIALES']).map((b) => ETIQUETAS[b]).join(' → ');
+  return `
+    <h3>Sueldo en partes</h3>
+    <div class="interruptor">
+      <span class="txt">Mi sueldo llega en partes (adelanto desde Caixa)</span>
+      <button class="palanca" data-accion="alternar-ciclo" aria-pressed="${Boolean(c.activo)}" aria-label="Sueldo en partes"></button>
+    </div>
+    <p style="font-size:13px">${c.activo
+      ? `El ingreso fijo del día 1 ya no entra solo. Lo que cobras llena la meta de ${meta ? formatear(meta) : 'tu ingreso mensual (ponlo arriba)'} en este orden: ${esc(orden)}. Lo que pase de la meta es ingreso informal. Si el adelanto de Caixa llega desde el día ${c.diaAdelanto ?? 25}, el mes nuevo empieza ese día.`
+      : 'Actívalo si cobras un adelanto desde Caixa al final del mes y el resto después: el mes empezará con el adelanto y cada ingreso irá llenando tu meta mensual.'}</p>`;
+}
+
+
   __e.envolver = envolver;
   __e.hojaRechazo = hojaRechazo;
   __e.hojaDetalleTecho = hojaDetalleTecho;
@@ -7326,6 +7609,7 @@ function seccionNubank({ banco, config, ajustes, urlPorDefecto }) {
   __e.recordarPor = recordarPor;
   __e.hojaPendiente = hojaPendiente;
   __e.seccionNubank = seccionNubank;
+  __e.seccionCiclo = seccionCiclo;
 };
 
 __m['src/dominio/periodo.js'] = function (__e, __req) {
@@ -8759,6 +9043,109 @@ function redactarAlerta(dx) {
   __e.ORDEN_RECORTE = ORDEN_RECORTE;
 };
 
+__m['src/dominio/ciclo.js'] = function (__e, __req) {
+/**
+ * Ciclo de sueldo en partes (decisión D14).
+ *
+ * El sueldo no entra de golpe el día 1: llega un adelanto (~R$200, desde
+ * Caixa, en los últimos días del mes) y el resto (~R$700) como ingresos
+ * sueltos a lo largo del ciclo. La meta mensual sigue siendo el ingreso normal
+ * (p. ej. R$900) repartido con los pesos de siempre (50/25/15/10), y el
+ * dinero que entra va llenando esas metas en el orden que eligió el usuario.
+ * Lo que pase de la meta es ingreso informal, como siempre.
+ *
+ * Funciones puras: sin disco, sin reloj, sin DOM.
+ */
+
+const { ORDEN, RESERVA, INVERSION, RECOMPENSAS, ESENCIALES, ceros } = __req('src/dominio/buckets.js');
+const { diasEnPeriodo } = __req('src/dominio/periodo.js');
+
+/** Orden elegido: primero lo que se guarda, al final lo que se gasta. */
+const ORDEN_LLENADO_POR_DEFECTO = [RESERVA, INVERSION, RECOMPENSAS, ESENCIALES];
+
+/** Día del mes desde el que un adelanto de Caixa abre el ciclo siguiente. */
+const DIA_ADELANTO_POR_DEFECTO = 25;
+
+/**
+ * Metas por techo: meta × pesos, por resto mayor para que sumen exacto.
+ * @param {number} metaCents
+ * @param {Object} pesos en puntos básicos (suman 10.000)
+ */
+function metasDe(metaCents, pesos) {
+  const salida = ceros();
+  const restos = [];
+  let asignado = 0;
+  for (const b of ORDEN) {
+    const exacto = (metaCents * (pesos[b] ?? 0)) / 10_000;
+    salida[b] = Math.floor(exacto);
+    asignado += salida[b];
+    restos.push([b, exacto - salida[b]]);
+  }
+  restos.sort((a, b) => b[1] - a[1] || ORDEN.indexOf(a[0]) - ORDEN.indexOf(b[0]));
+  for (let i = 0; asignado < metaCents && i < restos.length; i++, asignado++) salida[restos[i][0]] += 1;
+  return salida;
+}
+
+/**
+ * Reparte un ingreso entre lo que falta de cada meta, en orden.
+ *
+ * @param {Object} p
+ * @param {number} p.importeCents
+ * @param {Object} p.metas     metas por techo
+ * @param {Object} p.llenado   lo ya llenado por techo en este ciclo
+ * @param {string[]} [p.orden]
+ * @returns {{ partes: Object, sobranteCents: number }}
+ */
+function llenarMetas({ importeCents, metas, llenado = ceros(), orden = ORDEN_LLENADO_POR_DEFECTO }) {
+  const partes = ceros();
+  let queda = importeCents;
+  const recorrido = [...orden, ...ORDEN.filter((b) => !orden.includes(b))];
+  for (const b of recorrido) {
+    if (queda <= 0) break;
+    const falta = Math.max(0, (metas[b] ?? 0) - (llenado[b] ?? 0));
+    const pone = Math.min(queda, falta);
+    partes[b] += pone;
+    queda -= pone;
+  }
+  return { partes, sobranteCents: queda };
+}
+
+/** Fecha local (YYYY-MM-DD) en que empezó el periodo: su inicio anticipado o el día 1. */
+function inicioDe(periodo) {
+  return periodo?.inicio ?? `${periodo.id}-01`;
+}
+
+function diasEntre(a, b) {
+  return Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86_400_000);
+}
+
+/**
+ * Día del ciclo y su duración. Un periodo normal va del 1 al último día del
+ * mes; uno anticipado, del día del adelanto al último día de su mes.
+ */
+function diaDelCiclo(periodo, fechaHoy) {
+  const inicio = inicioDe(periodo);
+  const fin = `${periodo.id}-${String(diasEnPeriodo(periodo.id)).padStart(2, '0')}`;
+  const total = diasEntre(inicio, fin) + 1;
+  const dia = Math.min(total, Math.max(1, diasEntre(inicio, fechaHoy) + 1));
+  return { dia, total };
+}
+
+/** Marca de ritmo del ciclo, en tanto por uno. */
+function ritmoDelCiclo(periodo, fechaHoy) {
+  const { dia, total } = diaDelCiclo(periodo, fechaHoy);
+  return Math.min(1, dia / total);
+}
+
+  __e.metasDe = metasDe;
+  __e.llenarMetas = llenarMetas;
+  __e.inicioDe = inicioDe;
+  __e.diaDelCiclo = diaDelCiclo;
+  __e.ritmoDelCiclo = ritmoDelCiclo;
+  __e.ORDEN_LLENADO_POR_DEFECTO = ORDEN_LLENADO_POR_DEFECTO;
+  __e.DIA_ADELANTO_POR_DEFECTO = DIA_ADELANTO_POR_DEFECTO;
+};
+
 __m['src/dominio/sobrante.js'] = function (__e, __req) {
 /**
  * Sobrante mensual: el dinero que queda realmente libre al cerrar el mes.
@@ -9105,150 +9492,6 @@ function recordatorio(deudas, { formato = formatear } = {}) {
   __e.saldarConAporte = saldarConAporte;
   __e.resolverAporte = resolverAporte;
   __e.recordatorio = recordatorio;
-};
-
-__m['src/dominio/banco/propios.js'] = function (__e, __req) {
-/**
- * Configuración bancaria del usuario: lo que es suyo y sus reglas.
- *
- * Todo lo que aquí se guarda lo escribe el usuario en Ajustes y vive en su
- * iPhone (almacén `settings`), nunca en el repositorio. Nada se deduce ni se
- * aprende.
- *
- * Movimiento interno = SOLO con una cuenta que el usuario habilitó como propia
- * (decisión D9). Que un movimiento lleve su CPF no lo vuelve interno: es
- * ingreso o gasto como cualquier otro.
- *
- * Una cuenta propia se identifica por banco (ISPB) y, además, por número de
- * cuenta o por nombre del titular. Pluggy no envía claves Pix (Fase 4): se
- * pueden guardar para un proveedor futuro, pero hoy no identifican nada.
- */
-
-const { ORDEN, RESERVA, INVERSION, RECOMPENSAS } = __req('src/dominio/buckets.js');
-const { POR_ID: CATEGORIAS } = __req('src/dominio/categorias.js');
-const { OPERADORES, soloDigitos } = __req('src/dominio/predicados.js');
-
-/** ISPB de Nu Pagamentos: pagar una factura a este banco es liquidar la tarjeta Nubank. */
-const ISPB_NUBANK = '18236120';
-
-const ACCIONES = ['interno', 'rescate', 'aporte', 'liquidacion', 'gasto', 'ingreso', 'nomina', 'reembolso', 'pendiente'];
-
-/** ISPB de Banco Inter, para registrar cuentas de Inter sin buscar el número. */
-const ISPB_INTER = '00416968';
-
-/** Las reglas del usuario viven en esta franja: detrás de internos y operaciones conocidas. */
-const PRIORIDAD_USUARIO = { min: 300, max: 599, porDefecto: 500 };
-
-/** Hoy: Inversión, Reserva y Plan de hotel se guardan en Caixinhas (D4). */
-const CAIXINHA_POR_DEFECTO = [
-  { bucket: INVERSION, destinoId: 'cachinha' },
-  { bucket: RESERVA, destinoId: 'cachinha' },
-  { bucket: RECOMPENSAS, destinoId: 'plan-hotel' },
-];
-
-function configuracionPorDefecto() {
-  return {
-    propios: { cuentas: [], clavesPix: [] },
-    pagadoresNomina: [],
-    // Destinos de FINC que se guardan en una Caixinha de Nubank. Un aporte
-    // («Aplicação RDB») solo puede ser uno de estos (decisión D4 revisada).
-    caixinha: { destinos: CAIXINHA_POR_DEFECTO.map((d) => ({ ...d })) },
-    bancosTarjetaPropia: [ISPB_NUBANK],
-    reglas: [],
-  };
-}
-
-const unicos = (lista) => [...new Set(lista)];
-
-/** Limpia lo que llega de Ajustes: solo dígitos, sin duplicados, techos válidos. */
-function normalizarConfiguracion(config = {}) {
-  const base = configuracionPorDefecto();
-  const p = config.propios ?? {};
-  const cuentas = (p.cuentas ?? [])
-    .map((c) => ({
-      banco: soloDigitos(c?.banco),
-      agencia: soloDigitos(c?.agencia) || null,
-      cuenta: soloDigitos(c?.cuenta) || null,
-      titular: String(c?.titular ?? '').trim() || null,
-      alias: String(c?.alias ?? '').trim() || null,
-    }))
-    .filter((c) => c.banco && (c.cuenta || c.titular));
-  const destinosCaixinha = (config.caixinha?.destinos ?? base.caixinha.destinos)
-    .filter((d) => ORDEN.includes(d?.bucket) && typeof d?.destinoId === 'string' && d.destinoId)
-    .map((d) => ({ bucket: d.bucket, destinoId: d.destinoId }));
-
-  return {
-    propios: {
-      cuentas,
-      clavesPix: unicos((p.clavesPix ?? []).map((k) => String(k ?? '').trim()).filter(Boolean)),
-    },
-    pagadoresNomina: unicos((config.pagadoresNomina ?? []).map(soloDigitos).filter((d) => d.length === 11 || d.length === 14)),
-    caixinha: { destinos: destinosCaixinha },
-    bancosTarjetaPropia: unicos((config.bancosTarjetaPropia ?? base.bancosTarjetaPropia).map(soloDigitos).filter(Boolean)),
-    reglas: Array.isArray(config.reglas) ? config.reglas : [],
-  };
-}
-
-/** Recorre un AST y devuelve los operadores desconocidos. */
-function operadoresDesconocidos(nodo, salida = []) {
-  if (nodo == null || typeof nodo === 'boolean') return salida;
-  if (typeof nodo !== 'object' || typeof nodo.op !== 'string') {
-    salida.push(String(nodo?.op ?? nodo));
-    return salida;
-  }
-  if (!OPERADORES[nodo.op]) salida.push(nodo.op);
-  if (['and', 'or', 'not'].includes(nodo.op)) for (const a of nodo.args ?? []) operadoresDesconocidos(a, salida);
-  return salida;
-}
-
-/**
- * Valida una regla del usuario. Una regla inválida no se aplica: nunca se
- * «arregla» sola ni se le pone una categoría por defecto.
- *
- * Forma: { id, nombre, prioridad, activa, cuando: AST, entonces: { accion, bucket?, categoryId?, destinoId? } }
- */
-function validarReglaUsuario(regla, { destinos } = {}) {
-  const errores = [];
-  if (!regla || typeof regla !== 'object') return { ok: false, errores: ['NO_ES_OBJETO'] };
-  if (typeof regla.id !== 'string' || !regla.id) errores.push('SIN_ID');
-  if (!regla.cuando || typeof regla.cuando !== 'object') errores.push('SIN_CONDICION');
-  else {
-    const raros = operadoresDesconocidos(regla.cuando);
-    if (raros.length) errores.push(`OPERADOR_DESCONOCIDO:${raros.join(',')}`);
-  }
-
-  const e = regla.entonces ?? {};
-  if (!ACCIONES.includes(e.accion)) errores.push('ACCION_INVALIDA');
-
-  if (e.accion === 'gasto') {
-    if (!ORDEN.includes(e.bucket)) errores.push('TECHO_INVALIDO');
-    if (!e.categoryId && !e.destinoId) errores.push('FALTA_CATEGORIA_O_DESTINO');
-  }
-  if (e.categoryId != null && !CATEGORIAS[e.categoryId]) errores.push('CATEGORIA_DESCONOCIDA');
-  if (e.destinoId != null && destinos) {
-    const lista = destinos[e.bucket] ?? [];
-    if (!lista.some((d) => d.id === e.destinoId)) errores.push('DESTINO_DESCONOCIDO');
-  }
-  if (e.accion === 'ingreso' && e.categoryId && CATEGORIAS[e.categoryId]?.grupo !== 'ingreso') errores.push('CATEGORIA_NO_ES_INGRESO');
-
-  return { ok: errores.length === 0, errores };
-}
-
-/** La prioridad del usuario siempre cae en su franja. */
-function prioridadUsuario(p) {
-  const n = Number.isFinite(p) ? p : PRIORIDAD_USUARIO.porDefecto;
-  return Math.max(PRIORIDAD_USUARIO.min, Math.min(PRIORIDAD_USUARIO.max, n));
-}
-
-  __e.configuracionPorDefecto = configuracionPorDefecto;
-  __e.normalizarConfiguracion = normalizarConfiguracion;
-  __e.validarReglaUsuario = validarReglaUsuario;
-  __e.prioridadUsuario = prioridadUsuario;
-  __e.ISPB_NUBANK = ISPB_NUBANK;
-  __e.ACCIONES = ACCIONES;
-  __e.ISPB_INTER = ISPB_INTER;
-  __e.PRIORIDAD_USUARIO = PRIORIDAD_USUARIO;
-  __e.CAIXINHA_POR_DEFECTO = CAIXINHA_POR_DEFECTO;
 };
 
 __m['src/dominio/predicados.js'] = function (__e, __req) {
@@ -10306,6 +10549,17 @@ function reglasBase(config) {
       cuando: y(op('sentidoEs', 'credito'), op('documentoContraparteEn', ...config.pagadoresNomina)),
       entonces: { accion: 'nomina' },
       porque: 'Viene de un pagador que marcaste como nómina: se concilia con el ingreso mensual normal, no se suma otra vez (D5).',
+    });
+  }
+
+  if (config.adelanto?.bancos?.length) {
+    r.push({
+      id: 'B-230',
+      prioridad: 230,
+      nombre: 'Sueldo desde Caixa',
+      cuando: y(op('sentidoEs', 'credito'), op('bancoContraparteEn', ...config.adelanto.bancos)),
+      entonces: { accion: 'adelanto' },
+      porque: 'Dinero de tu sueldo que llega desde Caixa: llena las metas del mes y, si llega en los últimos días, abre el mes siguiente (D14).',
     });
   }
 

@@ -7,13 +7,14 @@
 
 import { nuevoId } from '../datos/esquema.js';
 import { ORDEN, ceros, FONDO_AHORRO, CARTERA_INVERSION, RESERVA } from '../dominio/buckets.js';
-import { crearPeriodo, periodoDe, fechaLocal, recalcularTotales, diasEnPeriodo } from '../dominio/periodo.js';
+import { crearPeriodo, periodoDe, fechaLocal, recalcularTotales, diasEnPeriodo, siguientePeriodo, diaDeFecha, periodoDeFecha } from '../dominio/periodo.js';
 import { repartirIngreso } from '../dominio/reparto.js';
 import { evaluarMovimiento, aplicarVeredicto, sugerirDestino, medianaDe } from '../dominio/clasificador.js';
 import { periodosPendientes, planificarCierre, planificarIngresoNormal } from '../dominio/cierre.js';
 import { diagnosticar, redactarAlerta } from '../dominio/diagnostico.js';
 import { POR_ID as CATEGORIAS } from '../dominio/categorias.js';
 import { distribuirInformal, limpiarSeleccion } from '../dominio/informales.js';
+import { metasDe, llenarMetas, ORDEN_LLENADO_POR_DEFECTO, DIA_ADELANTO_POR_DEFECTO } from '../dominio/ciclo.js';
 import {
   validarDestino, destinoAutomatico, categoriaDe, destinosDe,
 } from '../dominio/destinos.js';
@@ -134,6 +135,17 @@ export function crearComandos(repo, reloj) {
     };
   }
 
+  /**
+   * Con un ciclo anticipado (D14), el periodo abierto puede haber empezado antes
+   * del día 1 de su mes. Lo fechado desde su inicio le pertenece.
+   */
+  function alinearAlAbierto(mov, periodo) {
+    if (mov.periodId !== periodo.id && periodo.inicio && mov.localDate >= periodo.inicio && mov.periodId < periodo.id) {
+      mov.periodId = periodo.id;
+    }
+    return mov;
+  }
+
   const comandos = {
     /**
      * Arranque: crea el almacen si hace falta y ejecuta los cierres pendientes.
@@ -154,6 +166,10 @@ export function crearComandos(repo, reloj) {
     /** Devuelve el periodo abierto, creandolo si no existe. */
     async periodoActual() {
       const idActual = reloj.periodo();
+      // Ciclo anticipado (D14): el mes nuevo ya está abierto aunque el
+      // calendario siga en el anterior.
+      const abierto = await repo.periodoAbierto();
+      if (abierto && abierto.id > idActual) return abierto;
       let p = await repo.periodo(idActual);
       if (!p) {
         const ajustes = await repo.ajustes();
@@ -228,6 +244,9 @@ export function crearComandos(repo, reloj) {
     /** Ingreso mensual normal al abrir el periodo (§14). */
     async aplicarIngresoNormalSiProcede(periodo) {
       const ajustes = await repo.ajustes();
+      // Con el ciclo de sueldo en partes (D14) el dinero entra cuando llega de
+      // verdad: el ingreso fijo del día 1 no se aplica.
+      if (ajustes?.ciclo?.activo) return periodo;
       const plan = planificarIngresoNormal(periodo, ajustes?.ingresoNormal);
       if (!plan) return periodo;
 
@@ -293,6 +312,45 @@ export function crearComandos(repo, reloj) {
       return { ok: true, montoCents };
     },
 
+    /**
+     * Ciclo anticipado (D14): llega el adelanto del sueldo en los últimos días
+     * del mes. Se cierra el mes abierto con el cierre de siempre y el siguiente
+     * empieza hoy. El cierre perezoso del día 1 ya no tiene nada que cerrar.
+     *
+     * @param {string} fecha  YYYY-MM-DD local del adelanto
+     */
+    async iniciarCicloAnticipado(fecha) {
+      const ajustes = await repo.ajustes();
+      if (!ajustes?.ciclo?.activo) return { ok: false, codigo: 'CICLO_INACTIVO' };
+      const abierto = await comandos.periodoActual();
+      if (abierto.id !== periodoDeFecha(fecha)) return { ok: false, codigo: 'YA_ANTICIPADO', periodo: abierto };
+      if (diaDeFecha(fecha) < (ajustes.ciclo.diaAdelanto ?? DIA_ADELANTO_POR_DEFECTO)) return { ok: false, codigo: 'ANTES_DE_PLAZO' };
+
+      const r = await comandos.cerrarPeriodo(abierto.id);
+      if (!r.aplicado) return { ok: false, codigo: r.motivo ?? 'NO_CERRADO' };
+      const nuevo = await repo.periodo(siguientePeriodo(abierto.id));
+      const conInicio = { ...nuevo, inicio: fecha };
+      await repo.guardarPeriodo(conInicio);
+      await repo.agregarEvento({ tipo: 'CICLO_ANTICIPADO', periodId: conInicio.id, detalle: { inicio: fecha, cerrado: abierto.id } });
+      return { ok: true, periodo: conInicio, cierre: r };
+    },
+
+    /** Activa o desactiva el ciclo de sueldo en partes. */
+    async configurarCiclo({ activo, metaCents, orden, diaAdelanto } = {}) {
+      const ajustes = await repo.ajustes();
+      const ciclo = {
+        ...(ajustes.ciclo ?? {}),
+        activo: Boolean(activo),
+        // Sin meta explícita, se usa siempre el ingreso mensual normal vigente.
+        metaCents: metaCents ?? ajustes.ciclo?.metaCents ?? null,
+        orden: orden ?? ajustes.ciclo?.orden ?? ORDEN_LLENADO_POR_DEFECTO,
+        diaAdelanto: diaAdelanto ?? ajustes.ciclo?.diaAdelanto ?? DIA_ADELANTO_POR_DEFECTO,
+      };
+      await repo.guardarAjustes({ ...ajustes, ciclo });
+      await repo.agregarEvento({ tipo: 'CICLO_CONFIGURADO', detalle: { activo: ciclo.activo, metaCents: ciclo.metaCents } });
+      return ciclo;
+    },
+
     // --- registro de gastos ----------------------------------------------
 
     /**
@@ -302,7 +360,7 @@ export function crearComandos(repo, reloj) {
     async registrarGasto(cmd) {
       const periodo = await comandos.periodoActual();
       const ajustes = await repo.ajustes();
-      const mov = normalizar(cmd, 'gasto');
+      const mov = alinearAlAbierto(normalizar(cmd, 'gasto'), periodo);
 
       // El destino manda sobre la categoria: es lo que el usuario eligio.
       if (mov.bucket && destinosDe(ajustes, mov.bucket).length > 0) {
@@ -402,17 +460,37 @@ export function crearComandos(repo, reloj) {
         return { ok: false, veredicto: { tipo: 'DENY', mensaje: 'El importe debe ser mayor que cero.' } };
       }
 
-      const reparto = distribuirInformal(importeCents, periodo, {
-        buckets: limpiarSeleccion(cmd.buckets),
-      });
+      // Ciclo de sueldo en partes (D14): primero se llenan las metas del mes
+      // en el orden elegido; lo que sobre se reparte como informal.
+      const ajustes = await repo.ajustes();
+      const ciclo = ajustes?.ciclo?.activo && !cmd.fueraDeMeta ? ajustes.ciclo : null;
+      let deMeta = ceros();
+      let restoInformal = importeCents;
+      if (ciclo) {
+        const metas = metasDe(ciclo.metaCents || ajustes.ingresoNormal?.montoCents || 0, periodo.pesos ?? ajustes.pesos);
+        const llenado = ceros();
+        // Cuenta como meta ya cumplida lo llenado por el ciclo y también el
+        // ingreso fijo del día 1 si ya se aplicó (activar el ciclo a mitad de
+        // mes no puede contar el sueldo dos veces).
+        for (const a of await repo.asignaciones(periodo.id)) {
+          if ((a.motivo === 'ciclo' || a.motivo === 'ingreso-normal') && llenado[a.bucket] !== undefined) llenado[a.bucket] += a.centavos;
+        }
+        const r = llenarMetas({ importeCents, metas, llenado, orden: ciclo.orden ?? ORDEN_LLENADO_POR_DEFECTO });
+        deMeta = r.partes;
+        restoInformal = r.sobranteCents;
+      }
 
-      const mov = normalizar(
-        { ...cmd, categoryId: cmd.categoryId ?? 'otro-ingreso', claseIngreso: 'informal' },
+      const reparto = restoInformal > 0
+        ? distribuirInformal(restoInformal, periodo, { buckets: limpiarSeleccion(cmd.buckets) })
+        : { partes: ceros(), seleccion: limpiarSeleccion(cmd.buckets) };
+
+      const mov = alinearAlAbierto(normalizar(
+        { ...cmd, categoryId: cmd.categoryId ?? (ciclo && restoInformal < importeCents ? 'nomina' : 'otro-ingreso'), claseIngreso: ciclo && restoInformal < importeCents ? 'ciclo' : 'informal' },
         'ingreso',
-      );
+      ), periodo);
 
       const techos = { ...periodo.techos };
-      for (const b of ORDEN) techos[b] += reparto.partes[b];
+      for (const b of ORDEN) techos[b] += deMeta[b] + reparto.partes[b];
 
       const actualizado = {
         ...periodo,
@@ -420,23 +498,25 @@ export function crearComandos(repo, reloj) {
         ingresoTotal: (periodo.ingresoTotal ?? 0) + importeCents,
       };
 
+      const asignaciones = [
+        ...ORDEN.filter((b) => deMeta[b] > 0).map((b) => ({ movementId: mov.id, bucket: b, centavos: deMeta[b], motivo: 'ciclo' })),
+        ...ORDEN.filter((b) => reparto.partes[b] > 0).map((b) => ({ movementId: mov.id, bucket: b, centavos: reparto.partes[b], motivo: 'informal' })),
+      ];
+
       await repo.escribirMovimiento({
         mov,
-        asignaciones: ORDEN.filter((b) => reparto.partes[b] > 0).map((b) => ({
-          movementId: mov.id,
-          bucket: b,
-          centavos: reparto.partes[b],
-          motivo: 'informal',
-        })),
+        asignaciones,
         periodo: actualizado,
         evento: {
-          tipo: 'INGRESO_INFORMAL',
+          tipo: ciclo && restoInformal < importeCents ? 'INGRESO_CICLO' : 'INGRESO_INFORMAL',
           periodId: periodo.id,
-          detalle: { importeCents, seleccion: reparto.seleccion, partes: reparto.partes },
+          detalle: { importeCents, deMeta, seleccion: reparto.seleccion, partes: reparto.partes },
         },
       });
 
-      return { ok: true, movimiento: mov, reparto: reparto.partes, detalleReparto: reparto, periodo: actualizado };
+      const total = ceros();
+      for (const b of ORDEN) total[b] = deMeta[b] + reparto.partes[b];
+      return { ok: true, movimiento: mov, reparto: total, deMeta, detalleReparto: reparto, periodo: actualizado };
     },
 
     // --- corregir lo ya registrado --------------------------------------
