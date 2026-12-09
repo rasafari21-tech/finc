@@ -1,0 +1,1014 @@
+{
+  "generadoEn": "2026-12-09T18:25:44.364Z",
+  "aviso": "Solo forma y conteos. Sin importes, descripciones, nombres ni documentos. Revísalo antes de hacer commit.",
+  "llamadas": [
+    {
+      "ruta": "POST /auth",
+      "http": 200
+    },
+    {
+      "ruta": "GET /items/{id}",
+      "http": 200
+    },
+    {
+      "ruta": "GET /accounts?itemId",
+      "http": 200
+    },
+    {
+      "ruta": "GET /v2/transactions?accountId",
+      "http": 200
+    },
+    {
+      "ruta": "GET /v2/transactions?accountId",
+      "http": 200
+    },
+    {
+      "ruta": "GET /bills?accountId",
+      "http": 200
+    }
+  ],
+  "item": {
+    "estado": "UPDATED",
+    "executionStatus": "SUCCESS",
+    "fechas": {
+      "createdAt": "2026-12-09T17:33:34.019Z",
+      "updatedAt": "2026-12-09T17:35:51.922Z",
+      "lastUpdatedAt": "2026-12-09T17:35:45.756Z",
+      "nextAutoSyncAt": "2026-12-10T17:35:45.756Z",
+      "autoSyncDisabledAt": null,
+      "consentExpiresAt": "2027-12-09T17:35:51.716Z",
+      "resourcesCollectedAt": "2026-12-09T17:35:17.646Z"
+    }
+  },
+  "ejecucionesRegistradas": 4,
+  "cadenciaRefresco": {
+    "refrescosObservados": 1,
+    "intervalosHoras": []
+  },
+  "forma": {
+    "item": {
+      "(raiz)": {
+        "tipos": [
+          "objeto"
+        ]
+      },
+      "autoSyncDisabledAt": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "clientUserId": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "connector": {
+        "tipos": [
+          "objeto"
+        ]
+      },
+      "connector.country": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "connector.createdAt": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "connector.credentials": {
+        "tipos": [
+          "lista"
+        ]
+      },
+      "connector.hasMFA": {
+        "tipos": [
+          "boolean"
+        ]
+      },
+      "connector.health": {
+        "tipos": [
+          "objeto"
+        ]
+      },
+      "connector.health.stage": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "connector.health.status": {
+        "tipos": [
+          "string"
+        ],
+        "valores": [
+          "ONLINE"
+        ]
+      },
+      "connector.id": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "connector.imageUrl": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "connector.institutionUrl": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "connector.isOpenFinance": {
+        "tipos": [
+          "boolean"
+        ]
+      },
+      "connector.isSandbox": {
+        "tipos": [
+          "boolean"
+        ]
+      },
+      "connector.name": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "connector.oauth": {
+        "tipos": [
+          "boolean"
+        ]
+      },
+      "connector.primaryColor": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "connector.products": {
+        "tipos": [
+          "lista"
+        ]
+      },
+      "connector.products[]": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "connector.supportsAutomaticPix": {
+        "tipos": [
+          "boolean"
+        ]
+      },
+      "connector.supportsBoletoManagement": {
+        "tipos": [
+          "boolean"
+        ]
+      },
+      "connector.supportsPaymentInitiation": {
+        "tipos": [
+          "boolean"
+        ]
+      },
+      "connector.supportsPixBiometric": {
+        "tipos": [
+          "boolean"
+        ]
+      },
+      "connector.supportsScheduledPayments": {
+        "tipos": [
+          "boolean"
+        ]
+      },
+      "connector.supportsSmartTransfers": {
+        "tipos": [
+          "boolean"
+        ]
+      },
+      "connector.type": {
+        "tipos": [
+          "string"
+        ],
+        "valores": [
+          "PERSONAL_BANK"
+        ]
+      },
+      "connector.updatedAt": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "consecutiveFailedLoginAttempts": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "consentExpiresAt": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "createdAt": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "error": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "executionStatus": {
+        "tipos": [
+          "string"
+        ],
+        "valores": [
+          "SUCCESS"
+        ]
+      },
+      "hasResourcesPendingAuthorization": {
+        "tipos": [
+          "boolean"
+        ]
+      },
+      "id": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "lastUpdatedAt": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "nextAutoSyncAt": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "oauthRedirectUri": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "parameter": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "products": {
+        "tipos": [
+          "lista"
+        ]
+      },
+      "products[]": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "resourcesCollectedAt": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "status": {
+        "tipos": [
+          "string"
+        ],
+        "valores": [
+          "UPDATED"
+        ]
+      },
+      "statusDetail": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "updatedAt": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "userAction": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "webhookUrl": {
+        "tipos": [
+          "null"
+        ]
+      }
+    },
+    "cuentas": {
+      "(raiz)": {
+        "tipos": [
+          "objeto"
+        ]
+      },
+      "page": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results": {
+        "tipos": [
+          "lista"
+        ]
+      },
+      "results[]": {
+        "tipos": [
+          "objeto"
+        ]
+      },
+      "results[].balance": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results[].bankData": {
+        "tipos": [
+          "null",
+          "objeto"
+        ]
+      },
+      "results[].bankData.automaticallyInvestedBalance": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results[].bankData.closingBalance": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results[].bankData.hasReservedBalance": {
+        "tipos": [
+          "boolean"
+        ]
+      },
+      "results[].bankData.overdraftContractedLimit": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results[].bankData.overdraftUsedLimit": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results[].bankData.reservedBalances": {
+        "tipos": [
+          "lista"
+        ]
+      },
+      "results[].bankData.transferNumber": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].bankData.unarrangedOverdraftAmount": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results[].createdAt": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditData": {
+        "tipos": [
+          "null",
+          "objeto"
+        ]
+      },
+      "results[].creditData.additionalCards": {
+        "tipos": [
+          "lista"
+        ]
+      },
+      "results[].creditData.additionalCards[]": {
+        "tipos": [
+          "objeto"
+        ]
+      },
+      "results[].creditData.additionalCards[].number": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditData.availableCreditLimit": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results[].creditData.balanceCloseDate": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].creditData.balanceDueDate": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].creditData.balanceForeignCurrency": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].creditData.brand": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditData.brandAdditionalInfo": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditData.creditLimit": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits": {
+        "tipos": [
+          "lista"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[]": {
+        "tipos": [
+          "objeto"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[].availableAmount": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[].availableAmountCurrencyCode": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[].consolidationType": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[].creditLineLimitType": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[].customizedLimitAmount": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[].customizedLimitAmountCurrencyCode": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[].identificationNumber": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[].isLimitFlexible": {
+        "tipos": [
+          "boolean"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[].limitAmount": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[].limitAmountCurrencyCode": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[].limitAmountReason": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[].lineName": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[].lineNameAdditionalInfo": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[].usedAmount": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results[].creditData.disaggregatedCreditLimits[].usedAmountCurrencyCode": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditData.holderType": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].creditData.isLimitFlexible": {
+        "tipos": [
+          "boolean"
+        ]
+      },
+      "results[].creditData.level": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditData.minimumPayment": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].creditData.status": {
+        "tipos": [
+          "string"
+        ],
+        "valores": [
+          "ACTIVE"
+        ]
+      },
+      "results[].currencyCode": {
+        "tipos": [
+          "string"
+        ],
+        "valores": [
+          "BRL"
+        ]
+      },
+      "results[].id": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].itemId": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].marketingName": {
+        "tipos": [
+          "null",
+          "string"
+        ]
+      },
+      "results[].name": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].number": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].owner": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].subtype": {
+        "tipos": [
+          "string"
+        ],
+        "valores": [
+          "CHECKING_ACCOUNT",
+          "CREDIT_CARD"
+        ]
+      },
+      "results[].taxNumber": {
+        "tipos": [
+          "null",
+          "string"
+        ]
+      },
+      "results[].type": {
+        "tipos": [
+          "string"
+        ],
+        "valores": [
+          "BANK",
+          "CREDIT"
+        ]
+      },
+      "results[].updatedAt": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "total": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "totalPages": {
+        "tipos": [
+          "number"
+        ]
+      }
+    },
+    "transacciones": {
+      "(raiz)": {
+        "tipos": [
+          "objeto"
+        ]
+      },
+      "next": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results": {
+        "tipos": [
+          "lista"
+        ]
+      },
+      "results[]": {
+        "tipos": [
+          "objeto"
+        ]
+      },
+      "results[].accountId": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].amount": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results[].amountInAccountCurrency": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].balance": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].category": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].categoryId": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].createdAt": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].creditCardMetadata": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].currencyCode": {
+        "tipos": [
+          "string"
+        ],
+        "valores": [
+          "BRL"
+        ]
+      },
+      "results[].date": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].description": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].descriptionRaw": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].id": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].merchant": {
+        "tipos": [
+          "null",
+          "objeto"
+        ]
+      },
+      "results[].merchant.businessName": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].merchant.category": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].merchant.cnae": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].merchant.cnpj": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].operationType": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].operationTypeAdditionalInfo": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].order": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results[].paymentData": {
+        "tipos": [
+          "objeto"
+        ]
+      },
+      "results[].paymentData.authenticationCode": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].paymentData.boletoMetadata": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].paymentData.payer": {
+        "tipos": [
+          "null",
+          "objeto"
+        ]
+      },
+      "results[].paymentData.payer.accountNumber": {
+        "tipos": [
+          "null",
+          "string"
+        ]
+      },
+      "results[].paymentData.payer.branchNumber": {
+        "tipos": [
+          "null",
+          "string"
+        ]
+      },
+      "results[].paymentData.payer.documentNumber": {
+        "tipos": [
+          "objeto"
+        ]
+      },
+      "results[].paymentData.payer.documentNumber.type": {
+        "tipos": [
+          "string"
+        ],
+        "valores": [
+          "CNPJ",
+          "CPF"
+        ]
+      },
+      "results[].paymentData.payer.documentNumber.value": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].paymentData.payer.name": {
+        "tipos": [
+          "null",
+          "string"
+        ]
+      },
+      "results[].paymentData.payer.routingNumber": {
+        "tipos": [
+          "null",
+          "string"
+        ]
+      },
+      "results[].paymentData.payer.routingNumberISPB": {
+        "tipos": [
+          "null",
+          "string"
+        ]
+      },
+      "results[].paymentData.paymentMethod": {
+        "tipos": [
+          "string"
+        ],
+        "valores": [
+          "OTHER",
+          "PIX"
+        ]
+      },
+      "results[].paymentData.reason": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].paymentData.receiver": {
+        "tipos": [
+          "null",
+          "objeto"
+        ]
+      },
+      "results[].paymentData.receiver.accountNumber": {
+        "tipos": [
+          "null",
+          "string"
+        ]
+      },
+      "results[].paymentData.receiver.branchNumber": {
+        "tipos": [
+          "null",
+          "string"
+        ]
+      },
+      "results[].paymentData.receiver.documentNumber": {
+        "tipos": [
+          "objeto"
+        ]
+      },
+      "results[].paymentData.receiver.documentNumber.type": {
+        "tipos": [
+          "string"
+        ],
+        "valores": [
+          "CNPJ",
+          "CPF"
+        ]
+      },
+      "results[].paymentData.receiver.documentNumber.value": {
+        "tipos": [
+          "string"
+        ]
+      },
+      "results[].paymentData.receiver.name": {
+        "tipos": [
+          "null",
+          "string"
+        ]
+      },
+      "results[].paymentData.receiver.routingNumber": {
+        "tipos": [
+          "null",
+          "string"
+        ]
+      },
+      "results[].paymentData.receiver.routingNumberISPB": {
+        "tipos": [
+          "null",
+          "string"
+        ]
+      },
+      "results[].paymentData.receiverReferenceId": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].paymentData.referenceNumber": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].providerCode": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].providerId": {
+        "tipos": [
+          "null"
+        ]
+      },
+      "results[].status": {
+        "tipos": [
+          "string"
+        ],
+        "valores": [
+          "POSTED"
+        ]
+      },
+      "results[].type": {
+        "tipos": [
+          "string"
+        ],
+        "valores": [
+          "CREDIT",
+          "DEBIT"
+        ]
+      },
+      "results[].updatedAt": {
+        "tipos": [
+          "string"
+        ]
+      }
+    },
+    "facturas": {
+      "(raiz)": {
+        "tipos": [
+          "objeto"
+        ]
+      },
+      "page": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "results": {
+        "tipos": [
+          "lista"
+        ]
+      },
+      "total": {
+        "tipos": [
+          "number"
+        ]
+      },
+      "totalPages": {
+        "tipos": [
+          "number"
+        ]
+      }
+    }
+  },
+  "modo": "publico",
+  "cambiosDesdeLaEjecucionAnterior": {
+    "nuevos": false,
+    "desaparecidos": false,
+    "pendienteAConfirmado": false,
+    "otrosCambiosDeEstado": false,
+    "ganaronFactura": false,
+    "reemitidos": false
+  },
+  "resumen": {
+    "hayTransacciones": true,
+    "mesMasAntiguo": "2026-06",
+    "mesMasReciente": "2026-12",
+    "cuentas": {
+      "BANK/CHECKING_ACCOUNT": true,
+      "CREDIT/CREDIT_CARD": true
+    },
+    "porTipoCuentaYTipo": {
+      "BANK/CHECKING_ACCOUNT · DEBIT": true,
+      "BANK/CHECKING_ACCOUNT · CREDIT": true
+    },
+    "signoPorTipoCuentaYTipo": {
+      "BANK/CHECKING_ACCOUNT · DEBIT": {
+        "negativo": true
+      },
+      "BANK/CHECKING_ACCOUNT · CREDIT": {
+        "positivo": true
+      }
+    },
+    "porEstado": {
+      "POSTED": true
+    },
+    "porMetodo": {
+      "OTHER": true,
+      "PIX": true
+    },
+    "conMetadatosTarjeta": false,
+    "conFactura": false,
+    "pendientesConFactura": false,
+    "enCuotas": false,
+    "cuotasConNumeroMayorQueUno": false,
+    "conPagador": true,
+    "conReceptor": true,
+    "conDocumentoContraparte": true,
+    "conClavePix": false
+  }
+}

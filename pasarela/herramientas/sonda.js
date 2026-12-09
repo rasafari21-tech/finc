@@ -21,7 +21,7 @@
  * Ejecútalo varias veces a lo largo de dos o tres días: la segunda ejecución en
  * adelante compara con las anteriores.
  *
- * Los endpoints (/auth, /items, /accounts, /transactions, /bills) son los de la
+ * Los endpoints (/auth, /items, /accounts, /v2/transactions, /bills) son los de la
  * API pública de Pluggy. Si alguno no responde como se espera, la sonda no lo
  * disimula: anota el código HTTP y sigue. Eso también es un resultado.
  */
@@ -289,6 +289,12 @@ function aPresencia(v) {
 export function paraPublicar(informe) {
   const { resumen, cambiosDesdeLaEjecucionAnterior, ...resto } = informe;
   const { transacciones, mesMasAntiguo, mesMasReciente, ...conteos } = resumen;
+  // Las categorías de gasto (p. ej. «Eating out») describen hábitos: fuera.
+  const sinCategorias = (forma) =>
+    Object.fromEntries(Object.entries(forma ?? {}).map(([k, v]) => [k, /category$/i.test(k) ? { tipos: v.tipos } : v]));
+  if (resto.forma) {
+    resto.forma = Object.fromEntries(Object.entries(resto.forma).map(([k, v]) => [k, sinCategorias(v)]));
+  }
   return {
     ...resto,
     modo: 'publico',
@@ -371,23 +377,22 @@ async function main() {
   const listaCuentas = cuentas?.results ?? [];
   if (cuentas) acumularForma(cuentas, forma.cuentas);
 
-  // Se piden 13 meses para ver hasta dónde llega el histórico de verdad.
-  const hasta = new Date();
-  const desde = new Date(hasta.getTime() - 400 * 86_400_000);
-  const rango = `from=${desde.toISOString().slice(0, 10)}&to=${hasta.toISOString().slice(0, 10)}`;
-
+  // GET /transactions (v1, paginado por páginas) responde 410 ENDPOINT_DEPRECATED
+  // desde 2026: Pluggy exige GET /v2/transactions, con cursor y sin pageSize.
+  // `next` puede llegar como URL completa o como cursor opaco; se aceptan los dos.
   const porCuenta = [];
   for (const cuenta of listaCuentas) {
     const transacciones = [];
-    for (let pagina = 1; pagina <= 50; pagina++) {
-      const r = await get(
-        `/transactions?accountId=${encodeURIComponent(cuenta.id)}&${rango}&pageSize=500&page=${pagina}`,
-        'GET /transactions?accountId',
-      );
+    let ruta = `/v2/transactions?accountId=${encodeURIComponent(cuenta.id)}`;
+    for (let pagina = 1; ruta && pagina <= 200; pagina++) {
+      const r = await get(ruta, 'GET /v2/transactions?accountId');
       if (!r) break;
-      acumularForma(r, forma.transacciones);
+      acumularForma({ ...r, next: r.next == null ? null : '(cursor)' }, forma.transacciones);
       transacciones.push(...(r.results ?? []));
-      if (!r.totalPages || pagina >= r.totalPages) break;
+      if (!r.next) break;
+      ruta = String(r.next).startsWith('http')
+        ? String(r.next).replace(API, '')
+        : `/v2/transactions?accountId=${encodeURIComponent(cuenta.id)}&cursor=${encodeURIComponent(r.next)}`;
     }
     porCuenta.push({ cuenta, transacciones });
 

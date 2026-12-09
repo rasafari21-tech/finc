@@ -131,9 +131,11 @@ test('el modo público cambia conteos por presencia y quita el total', () => {
     item: { estado: 'UPDATED', fechas: { lastUpdatedAt: '2026-12-09T09:10:00Z' } },
     cambiosDesdeLaEjecucionAnterior: { nuevos: 7, reemitidos: 0 },
     resumen: resumir(porCuenta()),
-    forma: {},
+    forma: { transacciones: { 'results[].category': { tipos: ['string'], valores: ['Eating out'] }, 'results[].status': { tipos: ['string'], valores: ['POSTED'] } } },
   };
   const p = paraPublicar(informe);
+  assert.equal(p.forma.transacciones['results[].category'].valores, undefined);
+  assert.deepEqual(p.forma.transacciones['results[].status'].valores, ['POSTED']);
   const texto = JSON.stringify(p);
 
   assert.equal(p.modo, 'publico');

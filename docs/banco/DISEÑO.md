@@ -235,17 +235,27 @@ pantalla de inicio.
 
 ---
 
-## 9. Prometido vs. real (se completa en la Fase 4)
+## 9. Prometido vs. real (Fase 4, primera ejecución: 2026-12-09)
+
+Medido con la sonda sobre la conexión real (item creado ese mismo día). Forma
+anonimizada en [`forma-datos.json`](./forma-datos.json).
 
 | Punto | Documentación | Real |
 |---|---|---|
-| Frecuencia y hora del refresco de Meu Pluggy (latencia real = esto + ≤ 1 h) | 24 h | — |
-| Leer el item no gasta cuota de Open Finance | Sí (solo el PATCH fuerza consulta) | — |
-| Webhooks en uso personal | Dudoso | — |
-| `PENDING → POSTED` conserva id | Sí (update con `billId`) | — |
-| Contraparte de Pix (nombre / documento / clave) | Parcial | — |
-| Cuotas por adelantado | — | — |
-| Histórico disponible | ~12 meses | — |
-| Signo del importe por tipo de cuenta | — | — |
-| Movimientos de Cachinha visibles | — | — |
-| Caducidad del consentimiento | 1 año | — |
+| Endpoint de transacciones | `GET /transactions` paginado | **`/transactions` responde 410 `ENDPOINT_DEPRECATED`.** Hay que usar **`GET /v2/transactions?accountId=`** con cursor `next`; no acepta `pageSize`. |
+| Autenticación | `POST /auth` → apiKey 2 h | ✅ Igual. Los secretos nuevos tienen formato `pluggy_sk_…` (56 caracteres). |
+| `GET /items` (listar) | No disponible en Meu Pluggy | ✅ Confirmado (405). Hay que guardar el `itemId`. |
+| Hora del refresco de Meu Pluggy | Cada 24 h | El item trae `lastUpdatedAt` y **`nextAutoSyncAt` = +24 h** desde la creación de la conexión (≈ 14:35 hora de Brasil). Confirma D2: se mira cada hora y se importa al cambiar. |
+| Caducidad del consentimiento | 1 año | ✅ `consentExpiresAt` presente, a 1 año. Sirve para el aviso `REAUTORIZAR`. |
+| Cuenta corriente | — | ✅ Llega: ~6 meses de histórico (desde 2026-06), todo `POSTED`. |
+| Signo del importe | — | Cuenta corriente: `DEBIT` siempre negativo, `CREDIT` siempre positivo. Se usará `type`, no el signo. |
+| Tipo de operación | — | `operationType`: `PIX`, `CARTAO` (compra con débito), `RESGATE_APLIC_FINANCEIRA` (rescate de inversión / Caixinha). |
+| Contraparte de Pix | Parcial | ✅ `paymentData.payer` / `receiver` con **nombre, documento (CPF/CNPJ), banco, agencia y cuenta** en todas. **No hay clave Pix.** Las cuentas propias se reconocerán por **CPF + banco/cuenta**, no por clave Pix. |
+| Comercio | — | ✅ `merchant` con `businessName`, `cnpj`, `cnae` y `category`: base sólida para reglas por comercio. |
+| Aportes a Caixinha | — | ⚠️ Aparecen rescates (`RESGATE_APLIC_FINANCEIRA`) pero **ningún aporte** con un `operationType` propio. Hay que identificar cómo llega el aporte antes de implementar D4. |
+| Tarjeta de crédito | Transacciones con `creditCardMetadata` y facturas | ⚠️ **La cuenta de tarjeta existe pero llegó con 0 transacciones y 0 facturas.** Puede ser que la primera recogida aún no las trajera o que el consentimiento no las incluya. Se vuelve a medir tras el siguiente refresco. |
+| `PENDING → POSTED` conserva id | Sí | Sin datos: todo llegó `POSTED` y no hay tarjeta todavía. |
+| Cuotas | — | Sin datos (depende de la tarjeta). |
+| Paginación | — | ⚠️ La cuenta corriente devolvió **exactamente 365** transacciones con `next: null`. Puede ser casualidad o un tope; se vigila en la próxima ejecución. |
+| Webhooks en uso personal | Dudoso | No probado: D2 ya no los necesita. |
+| Leer el item no gasta cuota | Solo el PATCH consulta al banco | No contradicho; se verifica en Fase 5 con el uso horario. |
