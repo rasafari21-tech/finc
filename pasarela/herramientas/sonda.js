@@ -332,6 +332,16 @@ async function main() {
     // Longitudes, nunca valores: ayudan a ver si un secreto está cortado o es otro campo.
     console.error(`La autenticación falló (HTTP ${auth.status}). Revisa CLIENT_ID y CLIENT_SECRET.`);
     console.error(`Longitudes recibidas: CLIENT_ID=${clientId.length}, CLIENT_SECRET=${clientSecret.length}, ITEM_ID=${itemId.length}.`);
+    // Pluggy explica el 401 (p. ej. CLIENT_SECRET_EXPIRED). Solo se imprimen
+    // sus campos de código y mensaje, nunca el cuerpo entero.
+    try {
+      const cuerpo = await auth.json();
+      const motivo = [cuerpo?.code, cuerpo?.codeDescription, cuerpo?.message].filter(Boolean).join(' · ');
+      if (motivo) console.error(`Motivo según Pluggy: ${motivo}`);
+    } catch {
+      /* sin cuerpo JSON */
+    }
+    console.error(`Prefijo del secreto correcto: ${clientSecret.startsWith('pluggy_sk_') ? 'sí' : 'no'}.`);
     process.exit(1);
   }
   const { apiKey } = await auth.json();
