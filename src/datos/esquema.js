@@ -8,7 +8,7 @@
  */
 
 export const NOMBRE_BD = 'finc';
-export const VERSION_ESQUEMA = 2;
+export const VERSION_ESQUEMA = 3;
 
 /**
  * keyPath null significa que la clave se pasa aparte (almacenes tipo clave-valor).
@@ -90,6 +90,16 @@ export const ALMACENES = {
     autoIncrement: true,
     indices: [{ nombre: 'entidad_entidadId', keyPath: ['entidad', 'entidadId'] }],
   },
+  // v3 · bandeja de movimientos bancarios importados (docs/banco/DISEÑO.md §4).
+  // Guarda lo que dijo el banco, separado del movimiento de FINC que generó.
+  banco: {
+    keyPath: 'idExterno',
+    indices: [
+      { nombre: 'estado', keyPath: 'estado' },
+      { nombre: 'movementId', keyPath: 'movementId' },
+      { nombre: 'seq', keyPath: 'seq' },
+    ],
+  },
   conflicts: {
     keyPath: 'id',
     indices: [
@@ -110,12 +120,13 @@ export const CAMPOS_EN_CLARO = {
   anchors: ['periodId', 'ts'],
   archives: ['periodId', 'formatVersion'],
   sobrantes: ['periodId', 'calculadoEn', 'destino'],
+  banco: ['idExterno', 'estado', 'movementId', 'seq'],
 };
 
 /** Almacenes cuyo contenido se cifra. periods y settings van enteros en el cuerpo. */
 export const CIFRADOS = new Set([
   'movements', 'allocations', 'periods', 'anchors', 'archives',
-  'auditLog', 'settings', 'funds', 'fundEntries', 'sobrantes',
+  'auditLog', 'settings', 'funds', 'fundEntries', 'sobrantes', 'banco',
 ]);
 
 /**

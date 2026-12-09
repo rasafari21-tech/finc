@@ -468,6 +468,9 @@ button.fila.tocable .t::after { content: ' ›'; color: var(--tinta-3); }
 .punto.lleno { background: var(--acento); border-color: var(--acento); }
 .bloqueo .teclado { width: 100%; max-width: 280px; }
 
+/* Importación bancaria: marca discreta en el historial. */
+.marca-banco { color: var(--acento); font-weight: 600; }
+
 </style>
 </head>
 <body>
@@ -540,6 +543,8 @@ const { crearMotor } = __req('src/datos/motor-idb.js');
 const { crearBoveda, haySubtle } = __req('src/datos/boveda.js');
 const { crearRepo } = __req('src/datos/repo.js');
 const { crearComandos } = __req('src/app/comandos.js');
+const { crearBanco } = __req('src/app/banco.js');
+const { crearPasarela } = __req('src/app/pasarela.js');
 const { relojReal } = __req('src/app/reloj.js');
 const { crearEstado, capturaVacia } = __req('src/app/estado.js');
 
@@ -550,10 +555,10 @@ const { destinosDe, destinoAutomatico } = __req('src/dominio/destinos.js');
 const { previoDeSeleccion, limpiarSeleccion } = __req('src/dominio/informales.js');
 
 const { cabecera, panelTechos, teclado, fichasBucket, fichasIngreso,
-  visor, avisoDiagnostico, avisoSobrante, esc, } = __req('src/ui/componentes.js');
+  visor, avisoDiagnostico, avisoSobrante, avisosBanco, TEXTO_ERROR, esc, } = __req('src/ui/componentes.js');
 const { hojaRechazo, hojaDetalleTecho, hojaInforme, hojaDiagnostico, hojaCategorias,
   hojaAjustes, hojaFondos, hojaAlta, hojaDestinos, hojaSobrante,
-  hojaMovimiento, hojaImportar, hojaDetalles, hojaHistorial, hojaIntro, } = __req('src/ui/hojas.js');
+  hojaMovimiento, hojaImportar, hojaDetalles, hojaHistorial, hojaIntro, hojaPendiente, recordarPor, } = __req('src/ui/hojas.js');
 
 const raiz = document.getElementById('app');
 const capaHojas = document.getElementById('hojas');
@@ -569,6 +574,8 @@ const estado = crearEstado({
 
 let repo;
 let comandos;
+let banco;
+let pasarela;
 let boveda;
 let reloj;
 let temporizadorBrindis = null;
@@ -589,10 +596,13 @@ async function arrancar() {
   boveda.abrirEnClaro(haySubtle() ? 'SIN_PIN' : 'SIN_CRYPTO');
 
   comandos = crearComandos(repo, reloj);
+  banco = crearBanco(repo, comandos, reloj);
+  pasarela = crearPasarela({ repo, banco, reloj });
   const arranque = await comandos.arrancar();
   const instantanea = await comandos.instantanea();
 
   estado.set({ cargando: false, ...instantanea });
+  await cargarBanco();
 
   if (arranque.necesitaAlta) {
     abrirHoja({ tipo: 'alta' });
@@ -603,14 +613,104 @@ async function arrancar() {
 
   document.addEventListener('visibilitychange', () => {
     // Al volver a primer plano puede haber cruzado la medianoche del dia 1.
-    if (!document.hidden) refrescar();
+    if (!document.hidden) refrescar().then(() => sincronizarBanco());
   });
+
+  // Sin bloquear la apertura: los movimientos del banco llegan detrás. Si se
+  // abrió desde un aviso de «por clasificar», se pregunta en cuanto lleguen.
+  const desdeAviso = new URLSearchParams(location.search).get('abrir') === 'pendientes';
+  sincronizarBanco({ forzar: desdeAviso }).then(async () => {
+    if (desdeAviso && !estado.get().hoja) await abrirPendiente();
+  });
+}
+
+// =========================================================================
+// Importación bancaria
+// =========================================================================
+
+const ESPERA_SYNC_AUTO_MS = 10 * 60_000;
+let syncEnCurso = null;
+let ultimaSyncAuto = 0;
+
+async function cargarBanco() {
+  if (!banco) return;
+  estado.set({ banco: await banco.resumen(), configBanco: await banco.config.leer() });
+}
+
+/**
+ * Sincroniza con la pasarela. Automática al abrir y al volver a primer plano
+ * (como mucho cada 10 minutos); forzada desde Ajustes.
+ *
+ * Si aparecen movimientos que necesitan tu decisión, FINC te pregunta por el
+ * primero sin esperar a que lo busques.
+ */
+async function sincronizarBanco({ forzar = false } = {}) {
+  if (!pasarela || !(await pasarela.emparejada())) return null;
+  if (!forzar && Date.now() - ultimaSyncAuto < ESPERA_SYNC_AUTO_MS) return null;
+  if (syncEnCurso) return syncEnCurso;
+  ultimaSyncAuto = Date.now();
+  const antes = estado.get().banco?.pendientes ?? 0;
+  syncEnCurso = (async () => {
+    try {
+      const r = await pasarela.sincronizar({ forzar });
+      await refrescar();
+      const ahora = estado.get().banco?.pendientes ?? 0;
+      if (r.ok && ahora > antes && !estado.get().hoja) await abrirPendiente();
+      return r;
+    } finally {
+      syncEnCurso = null;
+    }
+  })();
+  return syncEnCurso;
+}
+
+async function abrirPendiente(extra = {}) {
+  const [primero] = await banco.pendientes();
+  if (!primero) {
+    cerrarHoja();
+    return;
+  }
+  abrirHoja({ tipo: 'pendiente', reg: primero, recordar: false, ...extra });
+}
+
+/** Aplica tu decisión al pendiente abierto y pasa al siguiente. */
+async function decidirPendiente(decision) {
+  const h = estado.get().hoja;
+  if (h?.tipo !== 'pendiente') return;
+  const rec = h.recordar ? recordarPor(h.reg.mov).por : null;
+  const r = await banco.resolver(h.reg.idExterno, { ...decision, recordar: rec ?? undefined });
+  if (!r.ok) {
+    if (r.veredicto) {
+      estado.set({ hoja: { ...h, paso: null, veredicto: r.veredicto, decisionPrevia: decision } });
+      return;
+    }
+    brindar(r.faltaDestino ? 'Falta elegir a dónde va.' : 'No se pudo guardar.');
+    return;
+  }
+  await refrescar();
+  if (r.regla) brindar(r.aplicadaA ? `Recordado. Se aplicó también a ${r.aplicadaA} más.` : 'Recordado para la próxima.');
+  const [siguiente] = await banco.pendientes();
+  if (siguiente) abrirHoja({ tipo: 'pendiente', reg: siguiente, recordar: false });
+  else {
+    cerrarHoja();
+    brindar('Todo clasificado.');
+  }
+  if (r.regla) pasarela.subirConfig().catch(() => null);
+}
+
+/** Tras cambiar la configuración bancaria: repintar Ajustes y avisar a la pasarela (D12). */
+async function despuesDeConfig(texto) {
+  await cargarBanco();
+  abrirHoja({ tipo: 'ajustes', estadisticas: await repo.estadisticas() });
+  if (texto) brindar(texto);
+  if (await pasarela.emparejada()) pasarela.subirConfig().catch(() => null);
 }
 
 async function refrescar() {
   const cierres = await comandos.asegurarPeriodos();
   const instantanea = await comandos.instantanea();
   estado.set(instantanea);
+  await cargarBanco();
 
   // La compactacion va DESPUES del cierre y sin bloquear el render: el cierre
   // tiene que terminar en milisegundos, comprimir dos años de historia no.
@@ -676,6 +776,7 @@ function render(s) {
     ${cabecera(s.periodo, s)}
 
     <div class="zona-lectura">
+      ${avisosBanco(s.banco)}
       ${avisoDiagnostico(s.diagnostico)}
       ${avisoSobrante(s)}
       ${panelTechos(s.periodo, s.fecha)}
@@ -760,7 +861,9 @@ function renderHoja(s) {
     case 'categorias':
       return hojaCategorias({ bucket: s.captura.bucket, modo: s.captura.modo });
     case 'ajustes':
-      return hojaAjustes({ ajustes: s.ajustes, estadisticas: h.estadisticas, boveda });
+      return hojaAjustes({ ajustes: s.ajustes, estadisticas: h.estadisticas, boveda, banco: s.banco, configBanco: s.configBanco });
+    case 'pendiente':
+      return hojaPendiente({ ...h, ajustes: s.ajustes, quedan: s.banco?.pendientes ?? 1 });
     case 'fondos':
       return hojaFondos(h);
     default:
@@ -1278,6 +1381,155 @@ const acciones = {
     await repo.guardarAjustes({ ...ajustes, notificaciones: n });
     await refrescar();
     abrirHoja({ tipo: 'ajustes', estadisticas: await repo.estadisticas() });
+  },
+
+  // --- importación bancaria ------------------------------------------
+  async 'banco-pendiente'() {
+    await abrirPendiente();
+  },
+
+  'banco-paso'(el, s) {
+    estado.set({ hoja: { ...s.hoja, paso: el.dataset.paso, bucket: el.dataset.bucket ?? s.hoja.bucket, destino: null, veredicto: null } });
+  },
+
+  'banco-recordar'(_el, s) {
+    estado.set({ hoja: { ...s.hoja, recordar: !s.hoja.recordar } });
+  },
+
+  async 'banco-decidir'(el) {
+    await decidirPendiente({ accion: el.dataset.tipo });
+  },
+
+  async 'banco-categoria'(el) {
+    await decidirPendiente({ accion: 'gasto', bucket: el.dataset.bucket, categoryId: el.dataset.cat });
+  },
+
+  async 'banco-destino'(el, s) {
+    const bucket = el.dataset.bucket;
+    const destino = destinosDe(s.ajustes, bucket).find((d) => d.id === el.dataset.destino);
+    if (destino?.pideTexto) {
+      estado.set({ hoja: { ...s.hoja, destino: destino.id } });
+      setTimeout(() => capaHojas.querySelector('[data-campo="bancoTexto"]')?.focus(), 60);
+      return;
+    }
+    await decidirPendiente({ accion: 'gasto', bucket, destinoId: el.dataset.destino });
+  },
+
+  async 'banco-destino-texto'(el) {
+    const texto = capaHojas.querySelector('[data-campo="bancoTexto"]')?.value?.trim() ?? '';
+    if (!texto) {
+      capaHojas.querySelector('.campo')?.classList.add('error');
+      return;
+    }
+    await decidirPendiente({ accion: 'gasto', bucket: el.dataset.bucket, destinoId: el.dataset.destino, destinoTexto: texto });
+  },
+
+  async 'banco-ingreso'(el) {
+    await decidirPendiente({ accion: 'ingreso', categoryId: el.dataset.cat });
+  },
+
+  async 'banco-caixinha'(el) {
+    await decidirPendiente({ accion: 'caixinha', bucket: el.dataset.bucket, destinoId: el.dataset.destino });
+  },
+
+  /** Aceptar lo que pide una regla núcleo (FORCE) o confirmar el importe (CONFIRMAR). */
+  async 'banco-aceptar-regla'(_el, s) {
+    const h = s.hoja;
+    const v = h.veredicto ?? h.reg.veredicto;
+    const c = h.reg.clasificacion ?? {};
+    const previa = h.decisionPrevia ?? { accion: 'gasto', bucket: c.bucket, categoryId: c.categoryId, destinoId: c.destinoId };
+    await decidirPendiente({ ...previa, aceptaForzado: v?.tipo === 'FORCE', confirmado: v?.tipo === 'CONFIRMAR' || previa.confirmado });
+  },
+
+  /**
+   * Avisos con FINC cerrada. El permiso solo puede pedirse tras un toque, por
+   * eso vive aquí y no en el arranque.
+   */
+  async 'banco-avisos'(_el, s) {
+    if (s.banco?.avisos?.activos) {
+      const r = await pasarela.probarAvisos().catch((e) => ({ error: e.codigo }));
+      brindar(r.enviado ? 'Aviso de prueba enviado.' : `No se pudo enviar (${r.error ?? r.http ?? 'sin respuesta'}).`);
+      return;
+    }
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || typeof Notification === 'undefined') {
+      brindar('Este navegador no admite avisos. En iPhone: añade FINC a la pantalla de inicio y ábrela desde ahí.');
+      return;
+    }
+    const permiso = await Notification.requestPermission();
+    if (permiso !== 'granted') {
+      brindar('Sin permiso para avisos. Puedes darlo en Ajustes del iPhone > Notificaciones > finc.');
+      return;
+    }
+    const clave = await pasarela.claveAvisos();
+    const bytes = Uint8Array.from(atob(clave.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+    const reg = await navigator.serviceWorker.ready;
+    const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes }));
+    await pasarela.suscribirAvisos(sub.toJSON());
+    await cargarBanco();
+    abrirHoja({ tipo: 'ajustes', estadisticas: await repo.estadisticas() });
+    brindar('Avisos activados.');
+  },
+
+  async 'banco-sincronizar'() {
+    estado.set({ banda: { clase: 'ambar', texto: 'Sincronizando con Nubank…' } });
+    const r = await sincronizarBanco({ forzar: true });
+    estado.set({ banda: null });
+    if (!r) return;
+    if (!r.ok) brindar(TEXTO_ERROR[r.codigo] ?? `No se pudo sincronizar (${r.codigo}).`);
+    else brindar(r.recibidos ? `${r.recibidos} movimiento${r.recibidos === 1 ? '' : 's'} de Nubank.` : 'Nubank: nada nuevo.');
+    if (estado.get().hoja?.tipo === 'ajustes') abrirHoja({ tipo: 'ajustes', estadisticas: await repo.estadisticas() });
+  },
+
+  async 'banco-emparejar'() {
+    const url = capaHojas.querySelector('[data-campo="pasarelaUrl"]')?.value ?? '';
+    const codigo = capaHojas.querySelector('[data-campo="pasarelaCodigo"]')?.value ?? '';
+    const r = await pasarela.emparejar(url, codigo);
+    if (!r.ok) {
+      const textos = { URL_INVALIDA: 'La dirección debe empezar por https://', CODIGO_INVALIDO: 'El código no coincide con el de la pasarela.', SIN_RED: 'Sin conexión con la pasarela.' };
+      brindar(textos[r.codigo] ?? `No se pudo emparejar (${r.codigo}).`);
+      return;
+    }
+    brindar('iPhone emparejado. Trayendo movimientos…');
+    await cargarBanco();
+    abrirHoja({ tipo: 'ajustes', estadisticas: await repo.estadisticas() });
+    await sincronizarBanco({ forzar: true });
+  },
+
+  async 'banco-revocar'() {
+    if (!confirm('Se desconecta Nubank: la pasarela borra lo que guardaba y este iPhone olvida su clave. Lo que ya está en FINC se queda. ¿Seguro?')) return;
+    const r = await pasarela.revocar();
+    brindar(r.ok ? 'Conexión revocada. Recuerda revocar también el acceso en meu.pluggy.ai.' : `No se pudo revocar (${r.codigo}).`);
+    await cargarBanco();
+    abrirHoja({ tipo: 'ajustes', estadisticas: await repo.estadisticas() });
+  },
+
+  async 'banco-agregar-cuenta'() {
+    const valor = (c) => capaHojas.querySelector(`[data-campo="${c}"]`)?.value?.trim() ?? '';
+    const elegido = valor('cpBanco');
+    const ispb = elegido === 'otro' ? valor('cpIspb') : elegido;
+    const titular = valor('cpTitular');
+    const cuenta = valor('cpCuenta');
+    if (!ispb || (!titular && !cuenta)) {
+      brindar('Pon el banco y, además, el titular o el número de cuenta.');
+      return;
+    }
+    await banco.config.agregarCuenta({ banco: ispb, titular, cuenta, alias: titular || null });
+    await despuesDeConfig('Cuenta propia añadida.');
+  },
+
+  async 'banco-quitar-cuenta'(el) {
+    await banco.config.quitarCuenta(Number(el.dataset.indice));
+    await despuesDeConfig('Cuenta quitada.');
+  },
+
+  async 'banco-caixinha-alternar'(el) {
+    await banco.config.alternarCaixinha(el.dataset.bucket, el.dataset.destino);
+    await despuesDeConfig();
+  },
+
+  async 'banco-quitar-regla'(el) {
+    await banco.config.quitarRegla(el.dataset.id);
+    await despuesDeConfig('Regla quitada.');
   },
 
   async exportar() {
@@ -2111,6 +2363,11 @@ function crearMotorIDB() {
             crear('sobrantes');
           }
 
+          // v3 · bandeja de movimientos bancarios. Aditiva.
+          if (desde < 3) {
+            crear('banco');
+          }
+
           // Las versiones futuras añaden sus bloques aqui, sin tocar los previos.
         };
 
@@ -2936,6 +3193,65 @@ function crearRepo(motor, boveda) {
       );
     },
 
+    // --- bandeja bancaria (v3) -------------------------------------------
+
+    async bancoRegistro(idExterno) {
+      const crudo = await motor.obtener('banco', idExterno);
+      return crudo ? abrir('banco', crudo) : null;
+    },
+
+    async guardarBanco(registro) {
+      await motor.guardar('banco', await sellar('banco', registro));
+      return registro;
+    },
+
+    async bancoPorEstado(estado) {
+      const crudos = await motor.porIndice('banco', 'estado', { desde: estado, hasta: estado });
+      const abiertos = await abrirVarios('banco', crudos);
+      return abiertos.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+    },
+
+    async bancoPorMovimiento(movementId) {
+      if (!movementId) return null;
+      const crudos = await motor.porIndice('banco', 'movementId', { desde: movementId, hasta: movementId });
+      const abiertos = await abrirVarios('banco', crudos);
+      return abiertos[0] ?? null;
+    },
+
+    async bancoTodos() {
+      const crudos = await motor.todos('banco');
+      return abrirVarios('banco', crudos);
+    },
+
+    /** Estado bancario: configuración, cursor, conexión, reposiciones. */
+    async estadoBanco() {
+      return (await repo.ajuste('banco')) ?? {};
+    },
+
+    async guardarEstadoBanco(parcial) {
+      const actual = await repo.estadoBanco();
+      const { key, ...resto } = { ...actual, ...parcial };
+      await repo.guardarAjuste('banco', resto);
+      return resto;
+    },
+
+    /**
+     * Par de claves del dispositivo para la pasarela. Va SIN sellar, como la
+     * configuración de la bóveda: la clave privada es un CryptoKey no
+     * exportable que IndexedDB guarda tal cual y que nadie puede leer en bruto.
+     */
+    async dispositivoBanco() {
+      return motor.obtener('settings', 'dispositivoBanco');
+    },
+
+    async guardarDispositivoBanco(registro) {
+      await motor.guardar('settings', { key: 'dispositivoBanco', ...registro });
+    },
+
+    async borrarDispositivoBanco() {
+      await motor.borrar('settings', 'dispositivoBanco');
+    },
+
     // --- mantenimiento ----------------------------------------------------
 
     async vaciar() {
@@ -3095,6 +3411,11 @@ function crearComandos(repo, reloj) {
       totalPactadoCents: cmd.totalPactadoCents ?? null,
       claseIngreso: cmd.claseIngreso ?? null,
       origen: cmd.origen ?? 'manual',
+      // Importación bancaria (docs/banco): de qué movimiento del banco viene,
+      // su fecha real si se anotó en otro mes (D8) y si el usuario lo corrigió.
+      externalRef: cmd.externalRef ?? null,
+      fechaReal: cmd.fechaReal ?? null,
+      editadoManual: Boolean(cmd.editadoManual),
     };
   }
 
@@ -3427,7 +3748,7 @@ function crearComandos(repo, reloj) {
      * exactamente lo que ya hacia deshacer. En un mes cerrado no se toca nada:
      * el archivo es inmutable y ahi si manda R-18.
      */
-    async anularMovimiento(id) {
+    async anularMovimiento(id, { porEdicion = false } = {}) {
       const encontrado = await comandos.movimiento(id);
       if (!encontrado) return { ok: false, codigo: 'NO_ENCONTRADO' };
       if (!encontrado.editable) return { ok: false, codigo: 'MES_CERRADO', periodId: encontrado.periodId };
@@ -3447,6 +3768,21 @@ function crearComandos(repo, reloj) {
         periodId,
         detalle: { id: mov.id, importeCents: mov.importeCents, bucket: mov.bucket },
       });
+
+      // Anulado por el usuario: el movimiento del banco no se vuelve a importar.
+      if (mov.externalRef && !porEdicion) {
+        const reg = await repo.bancoRegistro(mov.externalRef);
+        if (reg) {
+          await repo.guardarBanco({
+            ...reg,
+            estado: 'descartado',
+            movementId: null,
+            decididoPor: 'usuario',
+            historial: [...(reg.historial ?? []), { ts: reloj.ahora(), de: reg.estado, a: 'descartado', motivo: 'ANULADO_POR_USUARIO' }],
+          });
+        }
+      }
+
       const periodo = await comandos.recalcularPeriodo(periodId);
       return { ok: true, periodo };
     },
@@ -3465,7 +3801,7 @@ function crearComandos(repo, reloj) {
       if (!encontrado.editable) return { ok: false, codigo: 'MES_CERRADO', periodId: encontrado.periodId };
 
       const original = encontrado.movimiento;
-      const anulado = await comandos.anularMovimiento(id);
+      const anulado = await comandos.anularMovimiento(id, { porEdicion: true });
       if (!anulado.ok) return anulado;
 
       const rehacer = {
@@ -3486,6 +3822,12 @@ function crearComandos(repo, reloj) {
         aceptaForzado: true,
         confirmado: cambios.confirmado ?? false,
         justificacion: original.justificacion,
+        // La corrección manual manda sobre lo importado: se conserva el enlace
+        // con el banco y se marca, para que una sincronización no la pise.
+        origen: original.origen,
+        externalRef: original.externalRef ?? null,
+        fechaReal: original.fechaReal ?? null,
+        editadoManual: Boolean(original.externalRef) || Boolean(original.editadoManual),
       };
 
       const r = original.tipo === 'ingreso'
@@ -3504,6 +3846,19 @@ function crearComandos(repo, reloj) {
         periodId: encontrado.periodId,
         detalle: { de: original.importeCents, a: rehacer.importeCents, idOriginal: id },
       });
+
+      if (original.externalRef) {
+        const reg = await repo.bancoRegistro(original.externalRef);
+        if (reg) {
+          await repo.guardarBanco({
+            ...reg,
+            movementId: r.movimiento.id,
+            editadoManual: true,
+            decididoPor: 'usuario',
+            historial: [...(reg.historial ?? []), { ts: reloj.ahora(), de: reg.estado, a: reg.estado, motivo: 'EDITADO_POR_USUARIO' }],
+          });
+        }
+      }
       return { ok: true, movimiento: r.movimiento };
     },
 
@@ -3601,6 +3956,12 @@ function crearComandos(repo, reloj) {
 
       await repo.vaciar();
       await repo.importar(datos);
+
+      // La clave privada del iPhone no es exportable: en una copia llega vacía.
+      // Tras restaurar hay que volver a emparejar con la pasarela.
+      await repo.borrarDispositivoBanco();
+      const banco = await repo.estadoBanco();
+      if (banco.pasarela) await repo.guardarEstadoBanco({ pasarela: { ...banco.pasarela, token: null }, cursor: 0 });
 
       // Los totales se rehacen desde los movimientos: si la copia venia de una
       // version anterior, el recalculo la deja coherente con el motor de hoy.
@@ -3802,6 +4163,717 @@ function crearComandos(repo, reloj) {
   __e.RESERVA = RESERVA;
   __e.CARTERA_INVERSION = CARTERA_INVERSION;
   __e.crearComandos = crearComandos;
+};
+
+__m['src/app/banco.js'] = function (__e, __req) {
+/**
+ * Comandos bancarios: de la bandeja al libro de FINC (Fase 7).
+ *
+ * El banco no escribe en el libro: propone. Cada movimiento importado pasa por
+ * el clasificador bancario (dominio/banco) y, si tiene destino claro, entra por
+ * la MISMA puerta que uno manual (comandos.registrarGasto / registrarIngreso),
+ * con las reglas núcleo de FINC juzgándolo. Si algo exige tu decisión, queda
+ * «pendiente» y FINC te pregunta.
+ *
+ * Decisiones: D3 (auto solo si es inequívoco), D5 (ingresos), D8 (mes cerrado →
+ * mes abierto), D9 (internos), D11 (reposiciones), D13 (importar al libro solo
+ * desde el inicio del mes en que se emparejó).
+ */
+
+const { crearClasificador } = __req('src/dominio/banco/clasificar.js');
+const { registrarRescate, resolverAporte, recordatorio, totalPendiente } = __req('src/dominio/banco/reposiciones.js');
+const { normalizarConfiguracion, configuracionPorDefecto } = __req('src/dominio/banco/propios.js');
+const { normalizarTexto } = __req('src/dominio/predicados.js');
+const { periodoDeFecha } = __req('src/dominio/periodo.js');
+const { formatear } = __req('src/dominio/dinero.js');
+const { destinosDe } = __req('src/dominio/destinos.js');
+const { POR_ID: CATEGORIAS } = __req('src/dominio/categorias.js');
+
+/** Estados de la bandeja que ya no esperan nada. */
+const ESTADOS_FINALES = ['contabilizado', 'interno', 'liquidacion', 'rescate', 'reposicion', 'conciliado', 'descartado', 'historico', 'eliminado'];
+
+/** Campos cuyo cambio NO afecta al libro: solo estado del proveedor y factura. */
+const CAMPOS_INFORMATIVOS = ['estado', 'tarjeta', 'categoriaProveedor', 'comercio', 'fechaISO'];
+
+function diaMes(fecha) {
+  const [, m, d] = fecha.split('-');
+  return `${d}/${m}`;
+}
+
+function soloRelevante(mov) {
+  const copia = { ...mov };
+  for (const k of CAMPOS_INFORMATIVOS) delete copia[k];
+  delete copia.huella;
+  return JSON.stringify(copia);
+}
+
+function crearBanco(repo, comandos, reloj) {
+  async function estado() {
+    const e = await repo.estadoBanco();
+    return { ...e, config: normalizarConfiguracion(e.config ?? configuracionPorDefecto()), deudas: e.deudas ?? [] };
+  }
+
+  async function clasificador() {
+    const e = await estado();
+    const ajustes = await repo.ajustes();
+    return crearClasificador(e.config, { destinos: ajustes?.destinos });
+  }
+
+  function anotar(reg, a, motivo, extra = {}) {
+    return {
+      ...reg,
+      ...extra,
+      estado: a,
+      motivo: motivo ?? null,
+      actualizadoEn: reloj.ahora(),
+      historial: [...(reg.historial ?? []), { ts: reloj.ahora(), de: reg.estado ?? null, a, motivo: motivo ?? null }].slice(-20),
+    };
+  }
+
+  /** Fecha desde la que se importa al libro (D13). Se fija la primera vez. */
+  async function importarDesde() {
+    const e = await repo.estadoBanco();
+    if (e.importarDesde) return e.importarDesde;
+    const desde = `${reloj.periodo()}-01`;
+    await repo.guardarEstadoBanco({ importarDesde: desde });
+    return desde;
+  }
+
+  /**
+   * Dónde y cuándo se anota un movimiento del banco (D8).
+   * Si su mes es el abierto, con su fecha real; si no, en el abierto con nota.
+   */
+  async function ubicacion(mov) {
+    const abierto = await comandos.periodoActual();
+    const ts = Date.parse(mov.fechaISO);
+    if (periodoDeFecha(mov.localDate) === abierto.id && Number.isFinite(ts) && ts <= reloj.ahora()) {
+      return { ts, localDate: mov.localDate, periodId: abierto.id, fechaReal: null, nota: '' };
+    }
+    return {
+      ts: reloj.ahora(),
+      localDate: reloj.fecha(),
+      periodId: abierto.id,
+      fechaReal: mov.localDate,
+      nota: `Corresponde al ${diaMes(mov.localDate)}`,
+    };
+  }
+
+  /**
+   * En los techos que usan destinos (Inversión, Recompensas), FINC exige uno.
+   * Si la regla dio categoría pero no destino, se usa el destino «Otro» de ese
+   * techo con la categoría y el comercio como texto: es la convención de FINC
+   * para lo que no tiene destino propio. Reserva tiene destino único y
+   * registrarGasto lo pone solo. Sin destino «Otro», se pregunta.
+   */
+  async function conDestino(bucket, datos, mov) {
+    if (datos.destinoId) return datos;
+    const ajustes = await repo.ajustes();
+    const lista = destinosDe(ajustes, bucket);
+    if (lista.length <= 1) return datos;
+    const otro = lista.find((d) => d.pideTexto);
+    if (!otro) return datos;
+    const etiqueta = CATEGORIAS[datos.categoryId]?.nombre;
+    const quien = (mov.comercio?.nombre || mov.contraparte?.nombre || mov.descripcion || '').trim();
+    return { ...datos, destinoId: otro.id, destinoTexto: [etiqueta, quien].filter(Boolean).join(': ').slice(0, 80) || 'Importado' };
+  }
+
+  function notaDe(mov, extra = '') {
+    const base = (mov.comercio?.nombre || mov.contraparte?.nombre || mov.descripcion || '').trim();
+    return [base, extra].filter(Boolean).join(' · ').slice(0, 140);
+  }
+
+  // =======================================================================
+  // Recibir de la pasarela
+  // =======================================================================
+
+  /**
+   * Guarda lo que llega de la pasarela, ya descifrado. Idempotente: recibir lo
+   * mismo dos veces no cambia nada. Devuelve cuántos quedaron por procesar.
+   *
+   * @param {Array<{seq, idExterno, eliminado, mov}>} entradas
+   */
+  async function recibir(entradas) {
+    let nuevos = 0;
+    let cambios = 0;
+    for (const e of entradas) {
+      const previo = await repo.bancoRegistro(e.idExterno);
+
+      if (e.eliminado) {
+        if (!previo || previo.estado === 'eliminado') continue;
+        cambios += 1;
+        await repo.guardarBanco(await alDesaparecer(previo, e.seq));
+        continue;
+      }
+
+      const mov = e.mov;
+      if (!previo) {
+        nuevos += 1;
+        await repo.guardarBanco({ idExterno: e.idExterno, seq: e.seq, mov, estado: 'nuevo', movementId: null, historial: [], recibidoEn: reloj.ahora() });
+        continue;
+      }
+
+      if (JSON.stringify(previo.mov) === JSON.stringify(mov)) continue;
+      cambios += 1;
+      await repo.guardarBanco(await alCambiar(previo, mov, e.seq));
+    }
+    return { nuevos, cambios };
+  }
+
+  /** El banco dejó de devolverlo. */
+  async function alDesaparecer(previo, seq) {
+    if (previo.estado === 'contabilizado' && previo.movementId && !previo.editadoManual) {
+      const r = await comandos.anularMovimiento(previo.movementId, { porEdicion: true });
+      if (r.ok) return anotar({ ...previo, seq, movementId: null }, 'eliminado', 'ELIMINADO_POR_EL_BANCO');
+      return anotar({ ...previo, seq }, 'conflicto', 'ELIMINADO_EN_MES_CERRADO');
+    }
+    if (previo.estado === 'contabilizado' || previo.estado === 'conciliado') {
+      return anotar({ ...previo, seq }, 'conflicto', 'ELIMINADO_POR_EL_BANCO');
+    }
+    return anotar({ ...previo, seq }, 'eliminado', 'ELIMINADO_POR_EL_BANCO');
+  }
+
+  /** El banco cambió algo de un movimiento ya conocido. */
+  async function alCambiar(previo, mov, seq) {
+    const relevante = soloRelevante(previo.mov) !== soloRelevante(mov);
+
+    // Aún no está en el libro: se reprocesa con los datos nuevos.
+    if (!['contabilizado', 'conciliado'].includes(previo.estado) || previo.estado === 'eliminado') {
+      if (ESTADOS_FINALES.includes(previo.estado) && !relevante) return { ...previo, seq, mov };
+      if (previo.estado === 'descartado') return { ...previo, seq, mov };
+      return anotar({ ...previo, seq, mov, movementId: null }, 'nuevo', 'CAMBIADO_POR_EL_BANCO');
+    }
+
+    // En el libro, pero solo cambió el estado (pendiente → confirmado) o la factura.
+    if (!relevante) return anotar({ ...previo, seq, movAnterior: previo.mov, mov }, previo.estado, 'ESTADO_ACTUALIZADO');
+
+    // Cambió el importe u otro dato que afecta al libro. La edición manual manda.
+    if (previo.editadoManual || previo.estado === 'conciliado') {
+      return anotar({ ...previo, seq, movAnterior: previo.mov, mov }, 'conflicto', 'CAMBIO_SOBRE_EDICION_MANUAL');
+    }
+    if (previo.mov.importeCents !== mov.importeCents && previo.movementId) {
+      const r = await comandos.editarMovimiento(previo.movementId, { importeCents: mov.importeCents, confirmado: true });
+      if (r.ok) {
+        // editarMovimiento marcó la edición como manual; aquí fue el banco.
+        const tras = await repo.bancoRegistro(previo.idExterno);
+        return anotar({ ...(tras ?? previo), seq, mov, movementId: r.movimiento.id, editadoManual: false }, 'contabilizado', 'IMPORTE_ACTUALIZADO_POR_EL_BANCO');
+      }
+    }
+    return anotar({ ...previo, seq, movAnterior: previo.mov, mov }, 'conflicto', 'CAMBIADO_POR_EL_BANCO');
+  }
+
+  // =======================================================================
+  // Procesar la bandeja
+  // =======================================================================
+
+  /** Movimientos manuales del periodo abierto que aún no están enlazados. */
+  async function manualesLibres() {
+    const abierto = await comandos.periodoActual();
+    const movs = await repo.movimientos({ periodId: abierto.id });
+    const enlazados = new Set((await repo.bancoTodos()).map((r) => r.movementId).filter(Boolean));
+    return movs.filter((m) => (m.origen ?? 'manual') === 'manual' && !m.externalRef && !enlazados.has(m.id));
+  }
+
+  /** Posible duplicado: otro registro con la misma huella que ya entró al libro. */
+  async function duplicadoDe(reg) {
+    const todos = await repo.bancoTodos();
+    return todos.find((o) => o.idExterno !== reg.idExterno && o.mov?.huella === reg.mov.huella && ['contabilizado', 'conciliado', 'eliminado'].includes(o.estado)) ?? null;
+  }
+
+  async function registrarEnLibro(reg, c, base) {
+    const mov = reg.mov;
+    const donde = await ubicacion(mov);
+    const comun = {
+      importeCents: mov.importeCents,
+      ts: donde.ts,
+      localDate: donde.localDate,
+      periodId: donde.periodId,
+      nota: notaDe(mov, donde.nota),
+      origen: 'nubank',
+      externalRef: reg.idExterno,
+      fechaReal: donde.fechaReal,
+      ...base,
+    };
+
+    if (c.accion === 'gasto') {
+      const datos = await conDestino(c.bucket, { categoryId: c.categoryId, destinoId: c.destinoId }, mov);
+      const r = await comandos.registrarGasto({ ...comun, bucket: c.bucket, ...datos });
+      if (r.ok) return anotar(reg, 'contabilizado', c.ruleId, { movementId: r.movimiento.id, clasificacion: c });
+      // D3: si una regla núcleo pide algo, decide el usuario.
+      return anotar(reg, 'pendiente', r.faltaDestino ? 'FALTA_DESTINO' : `REGLA_${r.veredicto?.ruleId ?? 'NUCLEO'}`, {
+        clasificacion: c,
+        veredicto: r.veredicto ? { tipo: r.veredicto.tipo, ruleId: r.veredicto.ruleId, mensaje: r.veredicto.mensaje, porque: r.veredicto.porque, bucketDestino: r.veredicto.bucketDestino } : null,
+        requiere: r.requiere ?? null,
+      });
+    }
+
+    // ingreso o reembolso: ingreso informal con la selección por defecto (D5, D7)
+    const r = await comandos.registrarIngreso({ ...comun, categoryId: c.categoryId ?? 'otro-ingreso' });
+    if (r.ok) return anotar(reg, 'contabilizado', c.ruleId, { movementId: r.movimiento.id, clasificacion: c });
+    return anotar(reg, 'pendiente', 'INGRESO_RECHAZADO', { clasificacion: c });
+  }
+
+  async function procesarUno(reg, cl, desde) {
+    const mov = reg.mov;
+
+    // D13: lo anterior a la fecha de inicio es historial, no toca los techos.
+    if (mov.localDate < desde) return anotar(reg, 'historico', 'ANTERIOR_AL_INICIO');
+
+    const dup = await duplicadoDe(reg);
+    if (dup) return anotar(reg, 'pendiente', 'POSIBLE_DUPLICADO', { duplicadoDe: dup.idExterno });
+
+    const c = cl.clasificar(mov);
+
+    switch (c.accion) {
+      case 'interno':
+      case 'liquidacion':
+        return anotar(reg, c.accion, c.ruleId, { clasificacion: c });
+
+      case 'rescate': {
+        const e = await estado();
+        await repo.guardarEstadoBanco({ deudas: registrarRescate(e.deudas, mov) });
+        return anotar(reg, 'rescate', c.ruleId, { clasificacion: c });
+      }
+
+      case 'aporte': {
+        const e = await estado();
+        const r = resolverAporte({ aporte: mov, deudas: e.deudas, manuales: await manualesLibres(), destinosCaixinha: e.config.caixinha.destinos });
+        await repo.guardarEstadoBanco({ deudas: r.deudas });
+        const extra = { clasificacion: c, reposicionCents: r.reposicionCents, restoCents: r.restoCents };
+        if (r.resultado.tipo === 'reposicion') return anotar(reg, 'reposicion', c.ruleId, extra);
+        if (r.resultado.tipo === 'enlazar') return anotar(reg, 'conciliado', 'ENLAZADO_CON_MANUAL', { ...extra, movementId: r.resultado.movementId });
+        return anotar(reg, 'pendiente', r.resultado.motivo, { ...extra, opciones: r.resultado.opciones, candidatos: r.resultado.candidatos });
+      }
+
+      case 'nomina': {
+        const abierto = await comandos.periodoActual();
+        const movs = await repo.movimientos({ periodId: abierto.id });
+        const normal = movs.find((m) => m.origen === 'ingreso-normal');
+        const enlazado = normal && (await repo.bancoPorMovimiento(normal.id));
+        if (normal && !enlazado && normal.importeCents === mov.importeCents) {
+          return anotar(reg, 'conciliado', c.ruleId, { clasificacion: c, movementId: normal.id });
+        }
+        return anotar(reg, 'pendiente', normal ? 'NOMINA_IMPORTE_DISTINTO' : 'NOMINA_SIN_INGRESO_NORMAL', { clasificacion: c });
+      }
+
+      case 'gasto':
+      case 'ingreso':
+      case 'reembolso':
+        return registrarEnLibro(reg, c, {});
+
+      default:
+        return anotar(reg, 'pendiente', c.motivo ?? 'SIN_REGLA', { clasificacion: c });
+    }
+  }
+
+  /** Procesa lo nuevo de la bandeja, en orden de llegada. */
+  async function procesar() {
+    const cl = await clasificador();
+    const desde = await importarDesde();
+    const nuevos = await repo.bancoPorEstado('nuevo');
+    const resumen = {};
+    for (const reg of nuevos) {
+      const hecho = await procesarUno(reg, cl, desde);
+      await repo.guardarBanco(hecho);
+      resumen[hecho.estado] = (resumen[hecho.estado] ?? 0) + 1;
+    }
+    return resumen;
+  }
+
+  // =======================================================================
+  // Pendientes: lo que FINC te pregunta
+  // =======================================================================
+
+  async function pendientes() {
+    const lista = [...(await repo.bancoPorEstado('pendiente')), ...(await repo.bancoPorEstado('conflicto'))];
+    return lista.sort((a, b) => (a.mov.localDate < b.mov.localDate ? -1 : 1));
+  }
+
+  /** Crea una regla del usuario a partir de un movimiento («recordar»). */
+  function reglaDesde(reg, entonces, por) {
+    const mov = reg.mov;
+    let cuando;
+    let nombre;
+    if (por === 'comercio' && (mov.comercio?.cnpj || mov.contraparte?.tipoDocumento === 'CNPJ')) {
+      cuando = { op: 'comercioCnpjEn', args: [mov.comercio?.cnpj ?? mov.contraparte.documento] };
+      nombre = mov.comercio?.nombre ?? mov.contraparte?.nombre ?? 'Comercio';
+    } else if (por === 'contraparte' && mov.contraparte?.documento) {
+      cuando = { op: 'and', args: [{ op: 'sentidoEs', args: [mov.sentido] }, { op: 'documentoContraparteEn', args: [mov.contraparte.documento] }] };
+      nombre = mov.contraparte.nombre ?? 'Contraparte';
+    } else {
+      // Por descripción exacta normalizada: válido para compras con tarjeta sin datos del comercio.
+      const texto = normalizarTexto(mov.descripcion).replace(/\d{2}\/\d{2}.*$/, '').trim();
+      if (!texto) return null;
+      cuando = { op: 'and', args: [{ op: 'sentidoEs', args: [mov.sentido] }, { op: 'descripcionContiene', args: [texto] }] };
+      nombre = mov.descripcion;
+    }
+    return { id: `U-${reloj.ahora().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, nombre: nombre.slice(0, 60), prioridad: 500, activa: true, cuando, entonces, creadaEn: reloj.ahora() };
+  }
+
+  /**
+   * Tu respuesta a un pendiente.
+   *
+   * @param {string} idExterno
+   * @param {Object} d
+   * @param {'gasto'|'ingreso'|'interno'|'liquidacion'|'descartar'|'enlazar'|'caixinha'} d.accion
+   * @param {string} [d.bucket] [d.categoryId] [d.destinoId] [d.movementId]
+   * @param {string[]} [d.buckets]  techos del ingreso
+   * @param {'comercio'|'contraparte'|'descripcion'} [d.recordar]  crear una regla para los siguientes
+   * @param {boolean} [d.confirmado] [d.aceptaForzado]  [d.justificacion]
+   */
+  async function resolver(idExterno, d) {
+    const reg = await repo.bancoRegistro(idExterno);
+    if (!reg || !['pendiente', 'conflicto'].includes(reg.estado)) return { ok: false, codigo: 'NO_PENDIENTE' };
+    const mov = reg.mov;
+    let hecho;
+
+    if (d.accion === 'mantener') {
+      // Conflicto: tu versión en FINC se queda como está.
+      hecho = anotar(reg, reg.movementId ? 'contabilizado' : 'descartado', 'MANTENIDO_POR_USUARIO', { decididoPor: 'usuario' });
+    } else if (d.accion === 'usar-banco') {
+      // Conflicto: aplicar lo que dice el banco.
+      if (reg.motivo?.startsWith('ELIMINADO') && reg.movementId) {
+        const r = await comandos.anularMovimiento(reg.movementId, { porEdicion: true });
+        if (!r.ok) return r;
+        hecho = anotar({ ...reg, movementId: null }, 'eliminado', 'ELIMINADO_POR_USUARIO', { decididoPor: 'usuario' });
+      } else if (reg.movementId) {
+        const r = await comandos.editarMovimiento(reg.movementId, { importeCents: mov.importeCents, confirmado: true });
+        if (!r.ok) return r;
+        const tras = await repo.bancoRegistro(reg.idExterno);
+        hecho = anotar({ ...(tras ?? reg), movementId: r.movimiento.id, editadoManual: false }, 'contabilizado', 'BANCO_APLICADO_POR_USUARIO', { decididoPor: 'usuario' });
+      } else {
+        hecho = anotar(reg, 'nuevo', 'REPROCESAR');
+      }
+    } else if (d.accion === 'interno' || d.accion === 'liquidacion' || d.accion === 'descartar') {
+      hecho = anotar(reg, d.accion === 'descartar' ? 'descartado' : d.accion, 'DECIDIDO_POR_USUARIO', { decididoPor: 'usuario' });
+    } else if (d.accion === 'enlazar') {
+      hecho = anotar(reg, 'conciliado', 'ENLAZADO_POR_USUARIO', { movementId: d.movementId, decididoPor: 'usuario' });
+    } else if (d.accion === 'gasto' || d.accion === 'caixinha') {
+      const donde = await ubicacion(mov);
+      const importe = d.accion === 'caixinha' && reg.restoCents ? reg.restoCents : mov.importeCents;
+      const datos = d.destinoTexto
+        ? { categoryId: d.categoryId ?? null, destinoId: d.destinoId ?? null, destinoTexto: d.destinoTexto }
+        : await conDestino(d.bucket, { categoryId: d.categoryId ?? null, destinoId: d.destinoId ?? null }, mov);
+      const r = await comandos.registrarGasto({
+        importeCents: importe,
+        bucket: d.bucket,
+        ...datos,
+        ts: donde.ts,
+        localDate: donde.localDate,
+        periodId: donde.periodId,
+        nota: notaDe(mov, donde.nota),
+        origen: 'nubank',
+        externalRef: reg.idExterno,
+        fechaReal: donde.fechaReal,
+        confirmado: d.confirmado,
+        aceptaForzado: d.aceptaForzado,
+        justificacion: d.justificacion,
+        razonReserva: d.razonReserva,
+        tags: d.tags,
+      });
+      if (!r.ok) return { ok: false, ...r };
+      hecho = anotar(reg, 'contabilizado', 'DECIDIDO_POR_USUARIO', { movementId: r.movimiento.id, decididoPor: 'usuario' });
+    } else if (d.accion === 'ingreso') {
+      const donde = await ubicacion(mov);
+      const r = await comandos.registrarIngreso({
+        importeCents: mov.importeCents,
+        categoryId: d.categoryId ?? 'otro-ingreso',
+        buckets: d.buckets,
+        ts: donde.ts,
+        localDate: donde.localDate,
+        periodId: donde.periodId,
+        nota: notaDe(mov, donde.nota),
+        origen: 'nubank',
+        externalRef: reg.idExterno,
+        fechaReal: donde.fechaReal,
+      });
+      if (!r.ok) return { ok: false, ...r };
+      hecho = anotar(reg, 'contabilizado', 'DECIDIDO_POR_USUARIO', { movementId: r.movimiento.id, decididoPor: 'usuario' });
+    } else {
+      return { ok: false, codigo: 'ACCION_DESCONOCIDA' };
+    }
+
+    await repo.guardarBanco(hecho);
+
+    // «Recordar»: una regla explícita para los siguientes. Nunca aprende sola.
+    let regla = null;
+    let aplicadaA = 0;
+    if (d.recordar && ['gasto', 'ingreso', 'interno', 'liquidacion'].includes(d.accion)) {
+      const entonces = d.accion === 'gasto'
+        ? { accion: 'gasto', bucket: d.bucket, categoryId: d.categoryId ?? null, destinoId: d.destinoId ?? null }
+        : d.accion === 'ingreso'
+          ? { accion: 'ingreso', categoryId: d.categoryId ?? 'otro-ingreso' }
+          : { accion: d.accion };
+      regla = reglaDesde(reg, entonces, d.recordar);
+      if (regla) {
+        const e = await repo.estadoBanco();
+        const config = e.config ?? configuracionPorDefecto();
+        await repo.guardarEstadoBanco({ config: { ...config, reglas: [...(config.reglas ?? []), regla] } });
+        // Los demás pendientes vuelven a pasar por el motor con la regla nueva.
+        for (const otro of await repo.bancoPorEstado('pendiente')) {
+          if (otro.motivo === 'POSIBLE_DUPLICADO') continue;
+          await repo.guardarBanco({ ...otro, estado: 'nuevo' });
+        }
+        const r = await procesar();
+        aplicadaA = (r.contabilizado ?? 0) + (r.interno ?? 0) + (r.liquidacion ?? 0);
+      }
+    }
+
+    await repo.agregarEvento({ tipo: 'BANCO_DECIDIDO', detalle: { accion: d.accion, recordar: d.recordar ?? null } });
+    return { ok: true, registro: hecho, regla, aplicadaA };
+  }
+
+  // =======================================================================
+  // Lectura para la interfaz
+  // =======================================================================
+
+  async function resumen() {
+    const e = await estado();
+    const pend = await pendientes();
+    return {
+      emparejado: Boolean(e.pasarela?.url),
+      conexion: e.conexion ?? null,
+      ultimaSyncOk: e.ultimaSyncOk ?? null,
+      ultimoError: e.ultimoError ?? null,
+      pendientes: pend.length,
+      reposicion: recordatorio(e.deudas, { formato: formatear }),
+      deudaCents: totalPendiente(e.deudas),
+      importarDesde: e.importarDesde ?? null,
+      avisos: e.avisos ?? null,
+    };
+  }
+
+  // =======================================================================
+  // Configuración desde Ajustes
+  // =======================================================================
+
+  async function guardarConfig(cambio) {
+    const e = await repo.estadoBanco();
+    const actual = e.config ?? configuracionPorDefecto();
+    const siguiente = normalizarConfiguracion({ ...actual, ...cambio(actual) });
+    await repo.guardarEstadoBanco({ config: siguiente });
+    return siguiente;
+  }
+
+  const config = {
+    leer: async () => (await estado()).config,
+
+    /** Habilita una cuenta como propia (D9): banco + número, o banco + titular. */
+    agregarCuenta: (cuenta) =>
+      guardarConfig((c) => ({ propios: { ...c.propios, cuentas: [...(c.propios?.cuentas ?? []), cuenta] } })),
+
+    quitarCuenta: (indice) =>
+      guardarConfig((c) => ({ propios: { ...c.propios, cuentas: (c.propios?.cuentas ?? []).filter((_, i) => i !== indice) } })),
+
+    /** Marca o desmarca un destino de FINC como «se guarda en Caixinha» (D4). */
+    alternarCaixinha: (bucket, destinoId) =>
+      guardarConfig((c) => {
+        const lista = c.caixinha?.destinos ?? [];
+        const esta = lista.some((d) => d.bucket === bucket && d.destinoId === destinoId);
+        return { caixinha: { destinos: esta ? lista.filter((d) => !(d.bucket === bucket && d.destinoId === destinoId)) : [...lista, { bucket, destinoId }] } };
+      }),
+
+    agregarPagadorNomina: (documento) => guardarConfig((c) => ({ pagadoresNomina: [...(c.pagadoresNomina ?? []), documento] })),
+
+    quitarRegla: (id) => guardarConfig((c) => ({ reglas: (c.reglas ?? []).filter((r) => r.id !== id) })),
+
+    async fijarInicio(fecha) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha ?? '')) return { ok: false };
+      await repo.guardarEstadoBanco({ importarDesde: fecha });
+      return { ok: true };
+    },
+  };
+
+  return { recibir, procesar, pendientes, resolver, resumen, estado, importarDesde, config };
+}
+
+  __e.crearBanco = crearBanco;
+  __e.ESTADOS_FINALES = ESTADOS_FINALES;
+};
+
+__m['src/app/pasarela.js'] = function (__e, __req) {
+/**
+ * Cliente de la pasarela en la PWA (Fase 7c).
+ *
+ * Empareja el iPhone, baja los movimientos por cursor, los descifra AQUÍ con la
+ * clave privada del dispositivo (que nunca sale del teléfono) y se los pasa a
+ * la bandeja. El cursor solo avanza cuando la página ya está guardada: si la
+ * red se corta a mitad, la siguiente vez sigue donde quedó, sin duplicar.
+ */
+
+const { generarParDispositivo, descifrar } = __req('src/datos/cifrado-banco.js');
+const { normalizarConfiguracion, configuracionPorDefecto } = __req('src/dominio/banco/propios.js');
+
+const LIMITE_PAGINA = 200;
+const MAX_PAGINAS = 200;
+
+class ErrorPasarela extends Error {
+  constructor(codigo, http = null) {
+    super(codigo);
+    this.codigo = codigo;
+    this.http = http;
+  }
+}
+
+/**
+ * @param {Object} deps
+ * @param {Object} deps.repo
+ * @param {ReturnType<import('./banco.js').crearBanco>} deps.banco
+ * @param {Object} deps.reloj
+ * @param {typeof fetch} [deps.fetch]
+ */
+function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalThis.fetch(...a) }) {
+  async function datos() {
+    return (await repo.estadoBanco()).pasarela ?? null;
+  }
+
+  async function pedir(ruta, { metodo = 'GET', cuerpo, token } = {}) {
+    const p = await datos();
+    const base = (p?.url ?? '').replace(/\/+$/, '');
+    if (!base) throw new ErrorPasarela('SIN_PASARELA');
+    const headers = {};
+    if (cuerpo !== undefined) headers['Content-Type'] = 'application/json';
+    const t = token ?? p?.token;
+    if (t) headers.Authorization = `Bearer ${t}`;
+    let res;
+    try {
+      res = await f(`${base}${ruta}`, { method: metodo, headers, body: cuerpo !== undefined ? JSON.stringify(cuerpo) : undefined });
+    } catch {
+      throw new ErrorPasarela('SIN_RED');
+    }
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ErrorPasarela(json?.error ?? `HTTP_${res.status}`, res.status);
+    return json;
+  }
+
+  const pasarela = {
+    async emparejada() {
+      const p = await datos();
+      return Boolean(p?.url && p?.token && (await repo.dispositivoBanco())?.privada);
+    },
+
+    /**
+     * Empareja este iPhone con tu pasarela.
+     * @param {string} url     https://finc-pasarela.<tu-cuenta>.workers.dev
+     * @param {string} codigo  el CODIGO_EMPAREJAR que pusiste en Cloudflare
+     */
+    async emparejar(url, codigo) {
+      const limpia = String(url ?? '').trim().replace(/\/+$/, '');
+      if (!/^https:\/\/[^\s/]+/.test(limpia) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(limpia)) {
+        return { ok: false, codigo: 'URL_INVALIDA' };
+      }
+      // La privada se crea NO exportable: ni FINC puede leerla en bruto.
+      const par = await generarParDispositivo({ extraible: false });
+      await repo.guardarEstadoBanco({ pasarela: { url: limpia, token: null } });
+      let r;
+      try {
+        r = await pedir('/emparejar', { metodo: 'POST', cuerpo: { codigo, clavePublica: par.publicaJwk } });
+      } catch (e) {
+        await repo.guardarEstadoBanco({ pasarela: null });
+        return { ok: false, codigo: e.codigo ?? 'ERROR' };
+      }
+      await repo.guardarDispositivoBanco({ privada: par.privada, publicaJwk: par.publicaJwk, emparejadoEn: reloj.ahora() });
+      await repo.guardarEstadoBanco({ pasarela: { url: limpia, token: r.token, emparejadaEn: reloj.ahora() }, cursor: 0 });
+      await banco.importarDesde();
+      await pasarela.subirConfig().catch(() => null);
+      await repo.agregarEvento({ tipo: 'BANCO_EMPAREJADO' });
+      return { ok: true };
+    },
+
+    /** D12: sube reglas, cuentas propias, nómina y Caixinha. Sin importes. */
+    async subirConfig() {
+      const e = await repo.estadoBanco();
+      const config = normalizarConfiguracion(e.config ?? configuracionPorDefecto());
+      await pedir('/config', { metodo: 'POST', cuerpo: { config: { ...config, importarDesde: e.importarDesde ?? null } } });
+      return { ok: true };
+    },
+
+    /** Estado de la conexión con Nubank según la pasarela. */
+    async estado() {
+      const r = await pedir('/estado');
+      await repo.guardarEstadoBanco({ conexion: r });
+      return r;
+    },
+
+    /**
+     * Sincroniza: estado → páginas cifradas → descifrar → bandeja → libro.
+     * @param {{ forzar?: boolean }} op  forzar = pedir a la pasarela que relea Pluggy ya
+     */
+    async sincronizar({ forzar = false } = {}) {
+      if (!(await pasarela.emparejada())) return { ok: false, codigo: 'NO_EMPAREJADO' };
+      const { privada } = await repo.dispositivoBanco();
+      try {
+        if (forzar) await pedir('/sincronizar', { metodo: 'POST' });
+        await pasarela.estado();
+
+        let cursor = (await repo.estadoBanco()).cursor ?? 0;
+        let recibidos = 0;
+        for (let i = 0; i < MAX_PAGINAS; i++) {
+          const pagina = await pedir(`/sync?desde=${cursor}&limite=${LIMITE_PAGINA}`);
+          const entradas = [];
+          for (const m of pagina.movimientos ?? []) {
+            if (m.eliminado) {
+              entradas.push({ seq: m.seq, idExterno: m.idExterno, eliminado: true, mov: null });
+              continue;
+            }
+            const mov = JSON.parse(await descifrar(m.cuerpo, privada, m.idExterno));
+            if (mov.idExterno !== m.idExterno) throw new ErrorPasarela('SOBRE_CAMBIADO');
+            entradas.push({ seq: m.seq, idExterno: m.idExterno, eliminado: false, mov });
+          }
+          await banco.recibir(entradas);
+          recibidos += entradas.length;
+          cursor = pagina.cursor ?? cursor;
+          await repo.guardarEstadoBanco({ cursor });
+          if (!pagina.hayMas) break;
+        }
+
+        const procesados = await banco.procesar();
+        await repo.guardarEstadoBanco({ ultimaSyncOk: reloj.ahora(), ultimoError: null });
+        return { ok: true, recibidos, procesados, pendientes: (await banco.pendientes()).length };
+      } catch (e) {
+        const codigo = e?.codigo ?? 'ERROR';
+        await repo.guardarEstadoBanco({ ultimoError: { codigo, ts: reloj.ahora() } });
+        // Token rechazado: la pasarela se reemparejó o se revocó.
+        if (e?.http === 401) await repo.guardarEstadoBanco({ pasarela: { ...(await datos()), token: null } });
+        return { ok: false, codigo };
+      }
+    },
+
+    // --- avisos push (D12) ---------------------------------------------
+
+    /** Clave pública VAPID de tu pasarela, para suscribir este iPhone. */
+    async claveAvisos() {
+      return (await pedir('/push/clave')).clave;
+    },
+
+    async suscribirAvisos(suscripcion) {
+      await pedir('/push/suscribir', { metodo: 'POST', cuerpo: { suscripcion } });
+      await repo.guardarEstadoBanco({ avisos: { activos: true, desde: reloj.ahora() } });
+      return { ok: true };
+    },
+
+    async probarAvisos() {
+      return pedir('/push/probar', { metodo: 'POST' });
+    },
+
+    /** Revoca: la pasarela vacía su D1 y este iPhone olvida la clave. El libro no se toca. */
+    async revocar() {
+      try {
+        await pedir('/revocar', { metodo: 'POST' });
+      } catch (e) {
+        if (e?.codigo !== 'NO_AUTORIZADO' && e?.codigo !== 'SIN_PASARELA') return { ok: false, codigo: e?.codigo ?? 'ERROR' };
+      }
+      await repo.borrarDispositivoBanco();
+      await repo.guardarEstadoBanco({ pasarela: null, cursor: 0, conexion: null });
+      await repo.agregarEvento({ tipo: 'BANCO_REVOCADO' });
+      return { ok: true };
+    },
+  };
+
+  return pasarela;
+}
+
+  __e.crearPasarela = crearPasarela;
+  __e.ErrorPasarela = ErrorPasarela;
 };
 
 __m['src/app/reloj.js'] = function (__e, __req) {
@@ -4730,7 +5802,7 @@ function filaMovimiento(mov, categorias, tocable = false) {
       <span class="v ${signo}">${mov.tipo === 'ingreso' ? '+' : ''}${formatear(mov.importeCents)}</span>
       <span class="s">${esc(mov.localDate)} · ${esc(ETIQUETAS[mov.bucket] ?? (mov.tipo === 'ingreso' ? 'repartido' : '—'))}${
         mov.nota ? ` · ${esc(mov.nota.slice(0, 40))}` : ''
-      }</span>
+      }${mov.origen === 'nubank' ? ' · <span class="marca-banco">Nubank</span>' : ''}</span>
     </${etiqueta}>`;
 }
 
@@ -4801,6 +5873,61 @@ function avisoSobrante(estado) {
 
 
 
+/**
+ * Avisos de la importación bancaria. Solo aparecen cuando hay algo que hacer:
+ * movimientos que esperan tu decisión, una reposición de Caixinha o una
+ * conexión que necesita atención.
+ */
+function avisosBanco(banco) {
+  if (!banco) return '';
+  const partes = [];
+  const c = banco.conexion;
+
+  if (c?.estado === 'REQUIERE_AUTORIZACION') {
+    partes.push(`
+      <div class="aviso rojo">
+        <strong>Nubank necesita una nueva autorización.</strong>
+        Renuévala en meu.pluggy.ai; hasta entonces no llegan movimientos nuevos.
+        <div class="acciones"><button class="principal" data-accion="ver-ajustes">Ver estado</button></div>
+      </div>`);
+  } else if (banco.ultimoError && banco.emparejado) {
+    partes.push(`
+      <div class="aviso rojo">
+        <strong>No se pudo sincronizar con Nubank.</strong>
+        ${esc(TEXTO_ERROR[banco.ultimoError.codigo] ?? 'Se reintentará solo.')}
+        <div class="acciones"><button class="principal" data-accion="banco-sincronizar">Reintentar</button></div>
+      </div>`);
+  }
+
+  if (banco.pendientes > 0) {
+    const n = banco.pendientes;
+    partes.push(`
+      <div class="aviso ambar">
+        <strong>${n === 1 ? 'Un movimiento de Nubank necesita' : `${n} movimientos de Nubank necesitan`} que lo${n === 1 ? '' : 's'} clasifiques.</strong>
+        Ninguna regla ${n === 1 ? 'lo' : 'los'} reconoce con seguridad, así que no se ha${n === 1 ? '' : 'n'} contado todavía.
+        <div class="acciones"><button class="principal" data-accion="banco-pendiente">Clasificar</button></div>
+      </div>`);
+  }
+
+  if (banco.reposicion) {
+    partes.push(`
+      <div class="aviso ambar">
+        <strong>${esc(banco.reposicion.texto)}</strong>
+        Lo próximo que guardes en la Caixinha lo irá reponiendo primero.
+      </div>`);
+  }
+
+  return partes.join('');
+}
+
+const TEXTO_ERROR = {
+  SIN_RED: 'Sin conexión a internet. Se reintentará al volver la red.',
+  NO_AUTORIZADO: 'La pasarela no reconoce este iPhone. Vuelve a emparejarlo en Ajustes.',
+  SIN_PASARELA: 'Falta emparejar la pasarela en Ajustes.',
+  SOBRE_CAMBIADO: 'Un movimiento llegó alterado y se ha descartado por seguridad.',
+};
+
+
   __e.formatear = formatear;
   __e.ETIQUETAS = ETIQUETAS;
   __e.ORDEN = ORDEN;
@@ -4815,6 +5942,8 @@ function avisoSobrante(estado) {
   __e.cabecera = cabecera;
   __e.avisoDiagnostico = avisoDiagnostico;
   __e.avisoSobrante = avisoSobrante;
+  __e.avisosBanco = avisosBanco;
+  __e.TEXTO_ERROR = TEXTO_ERROR;
 };
 
 __m['src/ui/hojas.js'] = function (__e, __req) {
@@ -5177,7 +6306,7 @@ function hojaCategorias({ bucket, modo }) {
 }
 
 /** Ajustes. */
-function hojaAjustes({ ajustes, estadisticas, boveda }) {
+function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco }) {
   const p = ajustes.pesos;
   const n = ajustes.notificaciones ?? {};
   const ing = ajustes.ingresoNormal ?? {};
@@ -5197,6 +6326,8 @@ function hojaAjustes({ ajustes, estadisticas, boveda }) {
     <div class="botones" style="margin-top:0">
       <button class="btn principal" data-accion="guardar-ingreso-normal">Guardar ingreso normal</button>
     </div>
+
+    ${seccionNubank({ banco, config: configBanco, ajustes })}
 
     <h3>Reparto actual</h3>
     <div class="lista">
@@ -5722,6 +6853,271 @@ function hojaIntro({ paso = 0, ingresoNormal = 0, pesos }) {
 
 
 
+// =========================================================================
+// Importación bancaria (Fase 7)
+// =========================================================================
+
+const MOTIVOS = {
+  SIN_REGLA: 'Ninguna regla lo reconoce con seguridad.',
+  POSIBLE_DUPLICADO: 'Se parece mucho a otro que ya está en FINC.',
+  ELEGIR_CAIXINHA: 'Nubank no dice a qué Caixinha fue.',
+  VARIOS_CANDIDATOS: 'Hay varios aportes apuntados que encajan.',
+  PAGO_TARJETA_OTRO_BANCO: 'Es el pago de una tarjeta de otro banco: sus compras no se importan.',
+  NOMINA_IMPORTE_DISTINTO: 'Viene de tu nómina, pero no coincide con tu ingreso mensual normal.',
+  NOMINA_SIN_INGRESO_NORMAL: 'Viene de tu nómina, pero este mes no hay ingreso normal con el que cuadrarla.',
+  FALTA_DESTINO: 'Falta a dónde va.',
+  CAMBIO_SOBRE_EDICION_MANUAL: 'El banco cambió un movimiento que corregiste a mano.',
+  CAMBIADO_POR_EL_BANCO: 'El banco cambió este movimiento.',
+  ELIMINADO_POR_EL_BANCO: 'El banco ya no lo muestra.',
+  ELIMINADO_EN_MES_CERRADO: 'El banco ya no lo muestra, pero su mes está cerrado.',
+  INGRESO_RECHAZADO: 'No se pudo registrar como ingreso.',
+  IMPORTE_CERO: 'Llegó sin importe.',
+};
+
+function fechaCorta(fecha) {
+  if (!fecha) return '';
+  const [a, m, d] = fecha.split('-');
+  return `${d}/${m}/${a}`;
+}
+
+function fechaHora(ts) {
+  if (!ts) return '—';
+  const f = typeof ts === 'number' ? new Date(ts) : new Date(Date.parse(ts));
+  if (Number.isNaN(f.getTime())) return '—';
+  return f.toLocaleString('es', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+/** Con qué se «recuerda» un movimiento: CNPJ del comercio, persona o descripción. */
+function recordarPor(mov) {
+  if (mov.comercio?.cnpj || mov.contraparte?.tipoDocumento === 'CNPJ') return { por: 'comercio', texto: mov.comercio?.nombre ?? mov.contraparte?.nombre ?? 'este comercio' };
+  if (mov.contraparte?.documento) return { por: 'contraparte', texto: mov.contraparte?.nombre ?? 'esta persona' };
+  return { por: 'descripcion', texto: `«${mov.descripcion}»` };
+}
+
+/**
+ * Un movimiento del banco que espera tu decisión. FINC pregunta de uno en uno.
+ *
+ * @param {Object} p
+ * @param {Object} p.reg       registro de la bandeja
+ * @param {string} [p.paso]    'tipo' | 'gasto' | 'destino' | 'ingreso'
+ * @param {string} [p.bucket]
+ * @param {string} [p.destino] destino que pide texto
+ * @param {boolean} [p.recordar]
+ * @param {Object} [p.veredicto] veredicto de una regla núcleo tras intentar guardar
+ * @param {number} p.quedan
+ */
+function hojaPendiente({ reg, paso, bucket, destino, recordar, veredicto, quedan, ajustes }) {
+  const mov = reg.mov;
+  const entra = mov.sentido === 'credito';
+  const quien = mov.comercio?.nombre || mov.contraparte?.nombre || '';
+  const v = veredicto ?? reg.veredicto;
+  const motivo = v?.mensaje ?? MOTIVOS[reg.motivo] ?? 'Necesita tu decisión.';
+  const rec = recordarPor(mov);
+
+  const cabeceraMov = `
+    <h2>${entra ? '+' : ''}${formatear(reg.restoCents && reg.motivo !== 'POSIBLE_DUPLICADO' ? reg.restoCents : mov.importeCents)} · ${esc(fechaCorta(mov.localDate))}</h2>
+    <div class="lista" style="margin-bottom:12px">
+      <div class="fila"><span class="t">${esc(mov.descripcion || '—')}</span><span class="v">${entra ? 'entra' : 'sale'}</span>
+        ${quien ? `<span class="s">${esc(quien)}</span>` : ''}</div>
+    </div>
+    <p style="font-size:13.5px"><strong>${esc(motivo)}</strong>${v?.porque ? ` ${esc(v.porque)}` : ''}
+      ${reg.reposicionCents ? `<br>Ya repuso ${formatear(reg.reposicionCents)} de lo que sacaste; esto es lo que sobra.` : ''}</p>`;
+
+  const casillaRecordar = `
+    <div class="interruptor">
+      <span class="txt">Recordar para ${esc(rec.texto)}</span>
+      <button class="palanca" data-accion="banco-recordar" aria-pressed="${Boolean(recordar)}" aria-label="Recordar para los siguientes"></button>
+    </div>`;
+
+  const pie = `
+    <div class="botones">
+      <button class="btn" data-accion="cerrar-hoja">Ahora no</button>
+    </div>
+    ${quedan > 1 ? `<p style="font-size:12px;text-align:center">Quedan ${quedan - 1} más después de este.</p>` : ''}`;
+
+  let cuerpo;
+
+  if (reg.estado === 'conflicto') {
+    cuerpo = `
+      <div class="botones" style="margin-top:4px">
+        <button class="btn principal" data-accion="banco-decidir" data-tipo="mantener">Mantener lo mío</button>
+        <button class="btn" data-accion="banco-decidir" data-tipo="usar-banco">Usar lo del banco</button>
+      </div>`;
+  } else if (reg.motivo === 'ELEGIR_CAIXINHA' || reg.motivo === 'VARIOS_CANDIDATOS') {
+    cuerpo = `
+      <p>¿A qué Caixinha fue?</p>
+      <div class="botones" style="margin-top:4px">
+        ${(reg.opciones ?? [])
+          .map((o) => {
+            const nombre = destinosDe(ajustes, o.bucket).find((d) => d.id === o.destinoId)?.nombre ?? o.destinoId;
+            return `<button class="btn" data-accion="banco-caixinha" data-bucket="${esc(o.bucket)}" data-destino="${esc(o.destinoId)}">${esc(ETIQUETAS[o.bucket])} · ${esc(nombre)}</button>`;
+          })
+          .join('')}
+        <button class="btn" data-accion="banco-decidir" data-tipo="descartar">No contarlo</button>
+      </div>`;
+  } else if (reg.motivo === 'POSIBLE_DUPLICADO' && paso !== 'tipo' && !paso) {
+    cuerpo = `
+      <p>¿Es el mismo movimiento?</p>
+      <div class="botones" style="margin-top:4px">
+        <button class="btn principal" data-accion="banco-decidir" data-tipo="descartar">Sí, es el mismo</button>
+        <button class="btn" data-accion="banco-paso" data-paso="tipo">No, es otro</button>
+      </div>`;
+  } else if (v && !paso && (v.tipo === 'FORCE' || v.tipo === 'CONFIRMAR')) {
+    cuerpo = `
+      <div class="botones" style="margin-top:4px">
+        <button class="btn principal" data-accion="banco-aceptar-regla">${v.tipo === 'FORCE' ? `Aceptar en ${esc(ETIQUETAS[v.bucketDestino] ?? 'su techo')}` : 'Sí, el importe es correcto'}</button>
+        <button class="btn" data-accion="banco-paso" data-paso="tipo">Elegir otra cosa</button>
+      </div>`;
+  } else if (paso === 'gasto') {
+    cuerpo = `
+      <p>¿De qué techo sale?</p>
+      <div class="botones" style="margin-top:4px">
+        ${ORDEN.map((b) => `<button class="btn" data-accion="banco-paso" data-paso="destino" data-bucket="${b}">${esc(ETIQUETAS[b])}</button>`).join('')}
+      </div>
+      ${casillaRecordar}`;
+  } else if (paso === 'destino' && bucket) {
+    const lista = destinosDe(ajustes, bucket);
+    const conTexto = lista.find((d) => d.id === destino && d.pideTexto);
+    cuerpo = lista.length
+      ? `<p>${esc(ETIQUETAS[bucket])}: ¿a dónde va?</p>
+         <div class="botones" style="margin-top:4px">
+           ${lista.map((d) => `<button class="btn ${d.id === destino ? 'principal' : ''}" data-accion="banco-destino" data-bucket="${bucket}" data-destino="${esc(d.id)}">${esc(d.nombre)}</button>`).join('')}
+         </div>
+         ${conTexto
+           ? `<div class="campo" style="margin-top:12px">
+                <label for="banco-texto">${esc(conTexto.etiquetaTexto ?? 'Especifica')}</label>
+                <input id="banco-texto" type="text" data-campo="bancoTexto" value="${esc(quien)}" autocomplete="off">
+              </div>
+              <div class="botones" style="margin-top:0"><button class="btn principal" data-accion="banco-destino-texto" data-bucket="${bucket}" data-destino="${esc(destino)}">Guardar</button></div>`
+           : ''}
+         ${casillaRecordar}`
+      : `<p>${esc(ETIQUETAS[bucket])}: ¿qué fue?</p>
+         <div class="etiquetas" style="margin-bottom:12px">
+           ${deBucket(bucket).map((c) => `<button data-accion="banco-categoria" data-bucket="${bucket}" data-cat="${c.id}">${esc(c.nombre)}</button>`).join('')}
+         </div>
+         ${casillaRecordar}`;
+  } else if (paso === 'ingreso') {
+    cuerpo = `
+      <p>¿Qué ingreso es? Se reparte como tus ingresos informales.</p>
+      <div class="etiquetas" style="margin-bottom:12px">
+        ${deIngreso().map((c) => `<button data-accion="banco-ingreso" data-cat="${c.id}">${esc(c.nombre)}</button>`).join('')}
+      </div>
+      ${casillaRecordar}`;
+  } else {
+    cuerpo = `
+      <div class="botones" style="margin-top:4px">
+        ${entra
+          ? `<button class="btn principal" data-accion="banco-paso" data-paso="ingreso">Es un ingreso</button>`
+          : `<button class="btn principal" data-accion="banco-paso" data-paso="gasto">Es un gasto</button>
+             <button class="btn" data-accion="banco-decidir" data-tipo="liquidacion">Pago de tarjeta</button>`}
+        <button class="btn" data-accion="banco-decidir" data-tipo="interno">Entre mis cuentas</button>
+        <button class="btn" data-accion="banco-decidir" data-tipo="descartar">No contarlo</button>
+      </div>
+      ${casillaRecordar}`;
+  }
+
+  return envolver(`${cabeceraMov}${cuerpo}${pie}`);
+}
+
+const ESTADO_CONEXION = {
+  ACTIVA: 'Conectado',
+  ACTUALIZANDO: 'Nubank está actualizando',
+  REQUIERE_AUTORIZACION: 'Necesita nueva autorización',
+  ERROR: 'Con errores',
+};
+
+/** Sección «Nubank» de Ajustes. */
+function seccionNubank({ banco, config, ajustes }) {
+  if (!banco) return '';
+  const c = banco.conexion ?? {};
+
+  const emparejar = `
+    <p style="font-size:13px">Conecta FINC con tu pasarela de Cloudflare para importar los movimientos de Nubank cada vez que Meu Pluggy los actualice. Tus datos llegan cifrados para este iPhone.</p>
+    <div class="campo"><label for="pas-url">Dirección de la pasarela</label>
+      <input id="pas-url" type="url" data-campo="pasarelaUrl" placeholder="https://finc-pasarela.….workers.dev" autocomplete="off"></div>
+    <div class="campo"><label for="pas-cod">Código de emparejar</label>
+      <input id="pas-cod" type="password" data-campo="pasarelaCodigo" autocomplete="off"></div>
+    <div class="botones" style="margin-top:0"><button class="btn principal" data-accion="banco-emparejar">Emparejar</button></div>`;
+
+  const estadoHtml = `
+    <div class="lista">
+      <div class="fila"><span class="t">Conexión</span><span class="v">${esc(ESTADO_CONEXION[c.estado] ?? 'Sin datos aún')}</span>
+        ${c.errorCodigo ? `<span class="s">Código: ${esc(c.errorCodigo)}</span>` : ''}</div>
+      <div class="fila"><span class="t">Última sincronización correcta</span><span class="v">${esc(fechaHora(banco.ultimaSyncOk))}</span></div>
+      <div class="fila"><span class="t">Último refresco de Nubank</span><span class="v">${esc(fechaHora(c.ultimoRefresco))}</span>
+        <span class="s">Próximo previsto: ${esc(fechaHora(c.proximoRefresco))}</span></div>
+      <div class="fila"><span class="t">Autorización caduca</span><span class="v">${esc(c.consentimientoCaduca ? fechaCorta(String(c.consentimientoCaduca).slice(0, 10)) : '—')}</span></div>
+      <div class="fila"><span class="t">Importa al libro desde</span><span class="v">${esc(fechaCorta(banco.importarDesde))}</span>
+        <span class="s">Lo anterior se guarda como historial, sin tocar los techos.</span></div>
+      ${banco.ultimoError ? `<div class="fila"><span class="t">Último error</span><span class="v">${esc(banco.ultimoError.codigo)}</span><span class="s">${esc(fechaHora(banco.ultimoError.ts))}</span></div>` : ''}
+    </div>
+    <p style="font-size:13px;margin-top:10px">${banco.avisos?.activos
+      ? 'Avisos activados en este iPhone: te llegará uno cuando haya movimientos que clasificar, si falla la conexión o caduca la autorización, y el resumen de las 07:00.'
+      : 'Activa los avisos para enterarte con FINC cerrada. En iPhone hace falta tener FINC añadida a la pantalla de inicio (iOS 16.4 o posterior).'}</p>
+    <div class="botones" style="margin-top:0">
+      <button class="btn" data-accion="banco-avisos">${banco.avisos?.activos ? 'Enviar aviso de prueba' : 'Activar avisos'}</button>
+    </div>
+    <div class="botones" style="margin-top:8px">
+      <button class="btn principal" data-accion="banco-sincronizar">Sincronizar ahora</button>
+      ${banco.pendientes ? `<button class="btn" data-accion="banco-pendiente">Clasificar ${banco.pendientes}</button>` : ''}
+      <button class="btn peligro" data-accion="banco-revocar">Revocar conexión</button>
+    </div>`;
+
+  const cuentas = config?.propios?.cuentas ?? [];
+  const cuentasHtml = `
+    <h3>Cuentas propias</h3>
+    <p style="font-size:13px">Lo único que cuenta como movimiento entre tus cuentas. Todo lo demás, aunque lleve tu CPF, es ingreso o gasto.</p>
+    <div class="lista">
+      ${cuentas.length
+        ? cuentas.map((x, i) => `<div class="fila"><span class="t">${esc(x.alias || x.titular || `Cuenta ${x.cuenta}`)}</span>
+            <span class="v"><button data-accion="banco-quitar-cuenta" data-indice="${i}" style="color:var(--acento)">quitar</button></span>
+            <span class="s">Banco ${esc(x.banco)}${x.cuenta ? ` · cuenta ${esc(x.cuenta)}` : ''}${x.titular ? ` · ${esc(x.titular)}` : ''}</span></div>`).join('')
+        : '<div class="fila"><span class="t">Ninguna todavía</span></div>'}
+    </div>
+    <div class="campo"><label for="cp-banco">Banco</label>
+      <select id="cp-banco" data-campo="cpBanco">
+        <option value="00416968">Inter</option>
+        <option value="18236120">Nubank</option>
+        <option value="otro">Otro (código ISPB)</option>
+      </select></div>
+    <div class="campo"><label for="cp-ispb">Código ISPB (solo si es otro banco)</label><input id="cp-ispb" inputmode="numeric" data-campo="cpIspb" autocomplete="off"></div>
+    <div class="campo"><label for="cp-titular">Titular, tal como aparece en el banco</label><input id="cp-titular" data-campo="cpTitular" autocomplete="off"></div>
+    <div class="campo"><label for="cp-cuenta">Número de cuenta (opcional si pones titular)</label><input id="cp-cuenta" inputmode="numeric" data-campo="cpCuenta" autocomplete="off"></div>
+    <div class="botones" style="margin-top:0"><button class="btn" data-accion="banco-agregar-cuenta">Añadir cuenta propia</button></div>`;
+
+  const enCaixinha = (b, id) => (config?.caixinha?.destinos ?? []).some((d) => d.bucket === b && d.destinoId === id);
+  const caixinhaHtml = `
+    <h3>Caixinhas</h3>
+    <p style="font-size:13px">Destinos que guardas en una Caixinha de Nubank. Un aporte solo puede ser uno de estos.</p>
+    ${ORDEN.flatMap((b) => destinosDe(ajustes, b).filter((d) => !d.pideTexto).map((d) => `<div class="interruptor">
+        <span class="txt">${esc(ETIQUETAS[b])} · ${esc(d.nombre)}</span>
+        <button class="palanca" data-accion="banco-caixinha-alternar" data-bucket="${b}" data-destino="${esc(d.id)}" aria-pressed="${enCaixinha(b, d.id)}" aria-label="${esc(d.nombre)} en Caixinha"></button>
+      </div>`)).join('')}`;
+
+  const reglas = config?.reglas ?? [];
+  const reglasHtml = `
+    <h3>Tus reglas</h3>
+    <p style="font-size:13px">Se crean al clasificar con «Recordar». Van antes que la detección automática por tipo de comercio.</p>
+    <div class="lista">
+      ${reglas.length
+        ? reglas.map((r) => {
+            const e = r.entonces ?? {};
+            const destino = e.accion === 'gasto' ? `${ETIQUETAS[e.bucket] ?? ''}${e.categoryId ? ` · ${CATEGORIAS[e.categoryId]?.nombre ?? e.categoryId}` : ''}` : e.accion;
+            return `<div class="fila"><span class="t">${esc(r.nombre ?? r.id)}</span>
+              <span class="v"><button data-accion="banco-quitar-regla" data-id="${esc(r.id)}" style="color:var(--acento)">quitar</button></span>
+              <span class="s">${esc(destino)}</span></div>`;
+          }).join('')
+        : '<div class="fila"><span class="t">Ninguna todavía</span></div>'}
+    </div>`;
+
+  return `
+    <h3>Nubank</h3>
+    ${banco.emparejado ? estadoHtml : emparejar}
+    ${cuentasHtml}
+    ${caixinhaHtml}
+    ${reglasHtml}`;
+}
+
   __e.envolver = envolver;
   __e.hojaRechazo = hojaRechazo;
   __e.hojaDetalleTecho = hojaDetalleTecho;
@@ -5738,6 +7134,9 @@ function hojaIntro({ paso = 0, ingresoNormal = 0, pesos }) {
   __e.hojaDetalles = hojaDetalles;
   __e.hojaHistorial = hojaHistorial;
   __e.hojaIntro = hojaIntro;
+  __e.recordarPor = recordarPor;
+  __e.hojaPendiente = hojaPendiente;
+  __e.seccionNubank = seccionNubank;
 };
 
 __m['src/dominio/periodo.js'] = function (__e, __req) {
@@ -5941,7 +7340,7 @@ __m['src/datos/esquema.js'] = function (__e, __req) {
  */
 
 const NOMBRE_BD = 'finc';
-const VERSION_ESQUEMA = 2;
+const VERSION_ESQUEMA = 3;
 
 /**
  * keyPath null significa que la clave se pasa aparte (almacenes tipo clave-valor).
@@ -6023,6 +7422,16 @@ const ALMACENES = {
     autoIncrement: true,
     indices: [{ nombre: 'entidad_entidadId', keyPath: ['entidad', 'entidadId'] }],
   },
+  // v3 · bandeja de movimientos bancarios importados (docs/banco/DISEÑO.md §4).
+  // Guarda lo que dijo el banco, separado del movimiento de FINC que generó.
+  banco: {
+    keyPath: 'idExterno',
+    indices: [
+      { nombre: 'estado', keyPath: 'estado' },
+      { nombre: 'movementId', keyPath: 'movementId' },
+      { nombre: 'seq', keyPath: 'seq' },
+    ],
+  },
   conflicts: {
     keyPath: 'id',
     indices: [
@@ -6043,12 +7452,13 @@ const CAMPOS_EN_CLARO = {
   anchors: ['periodId', 'ts'],
   archives: ['periodId', 'formatVersion'],
   sobrantes: ['periodId', 'calculadoEn', 'destino'],
+  banco: ['idExterno', 'estado', 'movementId', 'seq'],
 };
 
 /** Almacenes cuyo contenido se cifra. periods y settings van enteros en el cuerpo. */
 const CIFRADOS = new Set([
   'movements', 'allocations', 'periods', 'anchors', 'archives',
-  'auditLog', 'settings', 'funds', 'fundEntries', 'sobrantes',
+  'auditLog', 'settings', 'funds', 'fundEntries', 'sobrantes', 'banco',
 ]);
 
 /**
@@ -7287,6 +8697,778 @@ function mediaSobrante(registros, n = 6) {
   __e.DESTINOS_SOBRANTE = DESTINOS_SOBRANTE;
 };
 
+__m['src/dominio/banco/clasificar.js'] = function (__e, __req) {
+/**
+ * Clasificador bancario determinista.
+ *
+ * Función pura: el mismo movimiento con la misma configuración da siempre el
+ * mismo resultado. Sin modelos, sin aprendizaje, sin historial de comercios:
+ * solo las reglas de reglas-banco.js, que puedes leer y cambiar.
+ */
+
+const { evaluar, explicar } = __req('src/dominio/predicados.js');
+const { categoriaDe } = __req('src/dominio/destinos.js');
+const { normalizarConfiguracion } = __req('src/dominio/banco/propios.js');
+const { componerReglasBanco } = __req('src/dominio/banco/reglas-banco.js');
+
+/**
+ * @typedef {Object} Clasificacion
+ * @property {'interno'|'liquidacion'|'gasto'|'ingreso'|'nomina'|'reembolso'|'pendiente'} accion
+ * @property {string|null} ruleId       regla que decidió; null si ninguna
+ * @property {string|null} nombre       nombre legible de la regla
+ * @property {string|null} bucket       techo (solo gasto)
+ * @property {string|null} categoryId   del catálogo existente de FINC
+ * @property {string|null} destinoId
+ * @property {string|null} motivo       por qué queda pendiente
+ * @property {string[]} explicacion     condiciones que se cumplieron, en español
+ * @property {string|null} porque
+ */
+
+function resultado(regla, mov, ctx) {
+  const e = regla.entonces;
+  const categoryId = e.categoryId ?? (e.destinoId && e.bucket ? categoriaDe(e.destinoId, e.bucket) : null);
+  return {
+    accion: e.accion,
+    ruleId: regla.id,
+    nombre: regla.nombre ?? null,
+    bucket: e.accion === 'gasto' ? e.bucket : null,
+    categoryId,
+    destinoId: e.destinoId ?? null,
+    motivo: e.motivo ?? null,
+    explicacion: explicar(regla.cuando, mov, ctx),
+    porque: regla.porque ?? null,
+    usuario: Boolean(regla.usuario),
+  };
+}
+
+function pendiente(motivo, porque) {
+  return { accion: 'pendiente', ruleId: null, nombre: null, bucket: null, categoryId: null, destinoId: null, motivo, explicacion: [], porque, usuario: false };
+}
+
+/**
+ * Prepara la configuración una vez y devuelve un clasificador reutilizable.
+ * @param {Object} configuracion  la de Ajustes (se normaliza aquí)
+ * @param {Object} [opciones]     { destinos } de ajustes, para validar reglas
+ */
+function crearClasificador(configuracion, opciones = {}) {
+  const config = normalizarConfiguracion(configuracion);
+  const { reglas, invalidas } = componerReglasBanco(config, opciones);
+  const ctx = {};
+
+  /** @returns {Clasificacion} */
+  function clasificar(mov) {
+    if (!mov || typeof mov !== 'object') return pendiente('MOVIMIENTO_INVALIDO', 'El movimiento no tiene la forma esperada.');
+    if (!(mov.importeCents > 0)) return pendiente('IMPORTE_CERO', 'Un movimiento sin importe no se contabiliza solo.');
+
+    for (const regla of reglas) {
+      if (evaluar(regla.cuando, mov, ctx)) return resultado(regla, mov, ctx);
+    }
+    return pendiente('SIN_REGLA', 'Ninguna regla lo reconoce. Clasifícalo tú o crea una regla para este comercio.');
+  }
+
+  return { clasificar, reglas, invalidas, config };
+}
+
+/** Atajo para un solo movimiento. */
+function clasificar(mov, configuracion, opciones) {
+  return crearClasificador(configuracion, opciones).clasificar(mov);
+}
+
+  __e.crearClasificador = crearClasificador;
+  __e.clasificar = clasificar;
+};
+
+__m['src/dominio/banco/reposiciones.js'] = function (__e, __req) {
+/**
+ * Caixinha: rescates que hay que reponer y aportes (decisiones D4 y D11).
+ *
+ * - Un rescate no es ingreso: abre una deuda de reposición por su importe.
+ * - Un aporte salda primero las deudas abiertas, de la más antigua a la más
+ *   reciente. Esa parte NO vuelve a gastar techo: ese dinero ya contó la
+ *   primera vez que se guardó.
+ * - Lo que sobre del aporte es un aporte nuevo a uno de tus destinos en
+ *   Caixinha. Si apuntaste en FINC un movimiento que coincide, se enlaza; si
+ *   no, queda pendiente con tus destinos como opciones. Nunca se adivina.
+ *
+ * Funciones puras e idempotentes: aplicar dos veces el mismo rescate o el
+ * mismo aporte (por su id externo) no cambia nada.
+ */
+
+const { formatear } = __req('src/dominio/dinero.js');
+
+const DIA_MS = 86_400_000;
+
+/**
+ * @typedef {Object} Deuda
+ * @property {string} id            idExterno del rescate
+ * @property {string} fecha         YYYY-MM-DD del rescate
+ * @property {number} importeCents
+ * @property {number} pendienteCents
+ * @property {Array<{aporteId: string, cents: number, fecha: string}>} abonos
+ */
+
+const ordenar = (deudas) => [...deudas].sort((a, b) => (a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : a.id < b.id ? -1 : 1));
+
+/** Abre la deuda de un rescate. Idempotente por id. */
+function registrarRescate(deudas, { idExterno, localDate, importeCents }) {
+  if (!(importeCents > 0)) return deudas;
+  if (deudas.some((d) => d.id === idExterno)) return deudas;
+  return ordenar([...deudas, { id: idExterno, fecha: localDate, importeCents, pendienteCents: importeCents, abonos: [] }]);
+}
+
+function totalPendiente(deudas) {
+  return deudas.reduce((t, d) => t + d.pendienteCents, 0);
+}
+
+function abiertas(deudas) {
+  return deudas.filter((d) => d.pendienteCents > 0);
+}
+
+/**
+ * Aplica un aporte a las deudas abiertas anteriores o del mismo día.
+ * @returns {{ deudas: Deuda[], reposicionCents: number, restoCents: number, abonos: Array }}
+ */
+function saldarConAporte(deudas, { idExterno, localDate, importeCents }) {
+  // Idempotencia: si este aporte ya abonó algo, se devuelve lo mismo.
+  const previos = deudas.flatMap((d) => d.abonos.filter((a) => a.aporteId === idExterno).map((a) => ({ deudaId: d.id, cents: a.cents })));
+  if (previos.length) {
+    const repuesto = previos.reduce((t, a) => t + a.cents, 0);
+    return { deudas, reposicionCents: repuesto, restoCents: Math.max(0, importeCents - repuesto), abonos: previos };
+  }
+
+  let disponible = importeCents;
+  const abonos = [];
+  const nuevas = ordenar(deudas).map((d) => {
+    if (disponible <= 0 || d.pendienteCents <= 0 || d.fecha > localDate) return d;
+    const cents = Math.min(disponible, d.pendienteCents);
+    disponible -= cents;
+    abonos.push({ deudaId: d.id, cents });
+    return { ...d, pendienteCents: d.pendienteCents - cents, abonos: [...d.abonos, { aporteId: idExterno, cents, fecha: localDate }] };
+  });
+  return { deudas: nuevas, reposicionCents: importeCents - disponible, restoCents: disponible, abonos };
+}
+
+function diasEntre(a, b) {
+  return Math.abs(Date.parse(`${a}T12:00:00Z`) - Date.parse(`${b}T12:00:00Z`)) / DIA_MS;
+}
+
+/**
+ * Decide qué es un aporte a Caixinha.
+ *
+ * @param {Object} p
+ * @param {Object} p.aporte            MovimientoBancario clasificado como aporte
+ * @param {Deuda[]} p.deudas
+ * @param {Array} p.manuales           movimientos de FINC del periodo (gasto, origen manual)
+ * @param {Array<{bucket, destinoId}>} p.destinosCaixinha  de la configuración
+ * @param {number} [p.toleranciaDias]
+ * @returns {{ deudas, reposicionCents, restoCents, resultado: Object }}
+ *   resultado.tipo: 'reposicion' (todo era reponer) | 'enlazar' | 'pendiente'
+ */
+function resolverAporte({ aporte, deudas, manuales = [], destinosCaixinha, toleranciaDias = 2 }) {
+  const s = saldarConAporte(deudas, aporte);
+  const base = { deudas: s.deudas, reposicionCents: s.reposicionCents, restoCents: s.restoCents };
+
+  if (s.restoCents === 0) return { ...base, resultado: { tipo: 'reposicion' } };
+
+  const esDestinoCaixinha = (m) => destinosCaixinha.some((d) => d.bucket === m.bucket && d.destinoId === m.destinoId);
+  const candidatos = manuales.filter(
+    (m) =>
+      m.tipo === 'gasto' &&
+      (m.origen ?? 'manual') === 'manual' &&
+      !m.externalRef &&
+      esDestinoCaixinha(m) &&
+      m.importeCents === s.restoCents &&
+      diasEntre(m.localDate, aporte.localDate) <= toleranciaDias,
+  );
+
+  if (candidatos.length === 1) {
+    return { ...base, resultado: { tipo: 'enlazar', movementId: candidatos[0].id, bucket: candidatos[0].bucket, destinoId: candidatos[0].destinoId } };
+  }
+  return {
+    ...base,
+    resultado: {
+      tipo: 'pendiente',
+      motivo: candidatos.length > 1 ? 'VARIOS_CANDIDATOS' : 'ELEGIR_CAIXINHA',
+      candidatos: candidatos.map((m) => m.id),
+      opciones: destinosCaixinha.map((d) => ({ ...d })),
+    },
+  };
+}
+
+/** Texto del recordatorio, o null si no hay nada que reponer. */
+function recordatorio(deudas, { formato = formatear } = {}) {
+  const abiertasYa = abiertas(deudas);
+  if (!abiertasYa.length) return null;
+  const total = totalPendiente(abiertasYa);
+  const desde = abiertasYa[0].fecha;
+  const [, m, d] = desde.split('-');
+  return {
+    totalCents: total,
+    deudas: abiertasYa.length,
+    desde,
+    texto: `Debes reponer ${formato(total)} en la Caixinha (desde el ${d}/${m}).`,
+  };
+}
+
+  __e.registrarRescate = registrarRescate;
+  __e.totalPendiente = totalPendiente;
+  __e.abiertas = abiertas;
+  __e.saldarConAporte = saldarConAporte;
+  __e.resolverAporte = resolverAporte;
+  __e.recordatorio = recordatorio;
+};
+
+__m['src/dominio/banco/propios.js'] = function (__e, __req) {
+/**
+ * Configuración bancaria del usuario: lo que es suyo y sus reglas.
+ *
+ * Todo lo que aquí se guarda lo escribe el usuario en Ajustes y vive en su
+ * iPhone (almacén `settings`), nunca en el repositorio. Nada se deduce ni se
+ * aprende.
+ *
+ * Movimiento interno = SOLO con una cuenta que el usuario habilitó como propia
+ * (decisión D9). Que un movimiento lleve su CPF no lo vuelve interno: es
+ * ingreso o gasto como cualquier otro.
+ *
+ * Una cuenta propia se identifica por banco (ISPB) y, además, por número de
+ * cuenta o por nombre del titular. Pluggy no envía claves Pix (Fase 4): se
+ * pueden guardar para un proveedor futuro, pero hoy no identifican nada.
+ */
+
+const { ORDEN, RESERVA, INVERSION, RECOMPENSAS } = __req('src/dominio/buckets.js');
+const { POR_ID: CATEGORIAS } = __req('src/dominio/categorias.js');
+const { OPERADORES, soloDigitos } = __req('src/dominio/predicados.js');
+
+/** ISPB de Nu Pagamentos: pagar una factura a este banco es liquidar la tarjeta Nubank. */
+const ISPB_NUBANK = '18236120';
+
+const ACCIONES = ['interno', 'rescate', 'aporte', 'liquidacion', 'gasto', 'ingreso', 'nomina', 'reembolso', 'pendiente'];
+
+/** ISPB de Banco Inter, para registrar cuentas de Inter sin buscar el número. */
+const ISPB_INTER = '00416968';
+
+/** Las reglas del usuario viven en esta franja: detrás de internos y operaciones conocidas. */
+const PRIORIDAD_USUARIO = { min: 300, max: 599, porDefecto: 500 };
+
+/** Hoy: Inversión, Reserva y Plan de hotel se guardan en Caixinhas (D4). */
+const CAIXINHA_POR_DEFECTO = [
+  { bucket: INVERSION, destinoId: 'cachinha' },
+  { bucket: RESERVA, destinoId: 'cachinha' },
+  { bucket: RECOMPENSAS, destinoId: 'plan-hotel' },
+];
+
+function configuracionPorDefecto() {
+  return {
+    propios: { cuentas: [], clavesPix: [] },
+    pagadoresNomina: [],
+    // Destinos de FINC que se guardan en una Caixinha de Nubank. Un aporte
+    // («Aplicação RDB») solo puede ser uno de estos (decisión D4 revisada).
+    caixinha: { destinos: CAIXINHA_POR_DEFECTO.map((d) => ({ ...d })) },
+    bancosTarjetaPropia: [ISPB_NUBANK],
+    reglas: [],
+  };
+}
+
+const unicos = (lista) => [...new Set(lista)];
+
+/** Limpia lo que llega de Ajustes: solo dígitos, sin duplicados, techos válidos. */
+function normalizarConfiguracion(config = {}) {
+  const base = configuracionPorDefecto();
+  const p = config.propios ?? {};
+  const cuentas = (p.cuentas ?? [])
+    .map((c) => ({
+      banco: soloDigitos(c?.banco),
+      agencia: soloDigitos(c?.agencia) || null,
+      cuenta: soloDigitos(c?.cuenta) || null,
+      titular: String(c?.titular ?? '').trim() || null,
+      alias: String(c?.alias ?? '').trim() || null,
+    }))
+    .filter((c) => c.banco && (c.cuenta || c.titular));
+  const destinosCaixinha = (config.caixinha?.destinos ?? base.caixinha.destinos)
+    .filter((d) => ORDEN.includes(d?.bucket) && typeof d?.destinoId === 'string' && d.destinoId)
+    .map((d) => ({ bucket: d.bucket, destinoId: d.destinoId }));
+
+  return {
+    propios: {
+      cuentas,
+      clavesPix: unicos((p.clavesPix ?? []).map((k) => String(k ?? '').trim()).filter(Boolean)),
+    },
+    pagadoresNomina: unicos((config.pagadoresNomina ?? []).map(soloDigitos).filter((d) => d.length === 11 || d.length === 14)),
+    caixinha: { destinos: destinosCaixinha },
+    bancosTarjetaPropia: unicos((config.bancosTarjetaPropia ?? base.bancosTarjetaPropia).map(soloDigitos).filter(Boolean)),
+    reglas: Array.isArray(config.reglas) ? config.reglas : [],
+  };
+}
+
+/** Recorre un AST y devuelve los operadores desconocidos. */
+function operadoresDesconocidos(nodo, salida = []) {
+  if (nodo == null || typeof nodo === 'boolean') return salida;
+  if (typeof nodo !== 'object' || typeof nodo.op !== 'string') {
+    salida.push(String(nodo?.op ?? nodo));
+    return salida;
+  }
+  if (!OPERADORES[nodo.op]) salida.push(nodo.op);
+  if (['and', 'or', 'not'].includes(nodo.op)) for (const a of nodo.args ?? []) operadoresDesconocidos(a, salida);
+  return salida;
+}
+
+/**
+ * Valida una regla del usuario. Una regla inválida no se aplica: nunca se
+ * «arregla» sola ni se le pone una categoría por defecto.
+ *
+ * Forma: { id, nombre, prioridad, activa, cuando: AST, entonces: { accion, bucket?, categoryId?, destinoId? } }
+ */
+function validarReglaUsuario(regla, { destinos } = {}) {
+  const errores = [];
+  if (!regla || typeof regla !== 'object') return { ok: false, errores: ['NO_ES_OBJETO'] };
+  if (typeof regla.id !== 'string' || !regla.id) errores.push('SIN_ID');
+  if (!regla.cuando || typeof regla.cuando !== 'object') errores.push('SIN_CONDICION');
+  else {
+    const raros = operadoresDesconocidos(regla.cuando);
+    if (raros.length) errores.push(`OPERADOR_DESCONOCIDO:${raros.join(',')}`);
+  }
+
+  const e = regla.entonces ?? {};
+  if (!ACCIONES.includes(e.accion)) errores.push('ACCION_INVALIDA');
+
+  if (e.accion === 'gasto') {
+    if (!ORDEN.includes(e.bucket)) errores.push('TECHO_INVALIDO');
+    if (!e.categoryId && !e.destinoId) errores.push('FALTA_CATEGORIA_O_DESTINO');
+  }
+  if (e.categoryId != null && !CATEGORIAS[e.categoryId]) errores.push('CATEGORIA_DESCONOCIDA');
+  if (e.destinoId != null && destinos) {
+    const lista = destinos[e.bucket] ?? [];
+    if (!lista.some((d) => d.id === e.destinoId)) errores.push('DESTINO_DESCONOCIDO');
+  }
+  if (e.accion === 'ingreso' && e.categoryId && CATEGORIAS[e.categoryId]?.grupo !== 'ingreso') errores.push('CATEGORIA_NO_ES_INGRESO');
+
+  return { ok: errores.length === 0, errores };
+}
+
+/** La prioridad del usuario siempre cae en su franja. */
+function prioridadUsuario(p) {
+  const n = Number.isFinite(p) ? p : PRIORIDAD_USUARIO.porDefecto;
+  return Math.max(PRIORIDAD_USUARIO.min, Math.min(PRIORIDAD_USUARIO.max, n));
+}
+
+  __e.configuracionPorDefecto = configuracionPorDefecto;
+  __e.normalizarConfiguracion = normalizarConfiguracion;
+  __e.validarReglaUsuario = validarReglaUsuario;
+  __e.prioridadUsuario = prioridadUsuario;
+  __e.ISPB_NUBANK = ISPB_NUBANK;
+  __e.ACCIONES = ACCIONES;
+  __e.ISPB_INTER = ISPB_INTER;
+  __e.PRIORIDAD_USUARIO = PRIORIDAD_USUARIO;
+  __e.CAIXINHA_POR_DEFECTO = CAIXINHA_POR_DEFECTO;
+};
+
+__m['src/dominio/predicados.js'] = function (__e, __req) {
+/**
+ * Evaluador del AST de predicados de las reglas (§7.1).
+ *
+ * Las condiciones de las reglas son datos, no funciones. Eso permite
+ * guardarlas en IndexedDB, versionarlas, evaluarlas en un worker y —lo que
+ * de verdad importa— explicarle al usuario que condicion concreta se cumplio,
+ * en su idioma, en vez de mostrarle el identificador de la regla.
+ */
+
+const { diaDeFecha } = __req('src/dominio/periodo.js');
+
+/** Lee un campo del movimiento admitiendo rutas con punto. */
+function campo(mov, ruta) {
+  return ruta.split('.').reduce((o, k) => (o == null ? undefined : o[k]), mov);
+}
+
+function comoLista(valor) {
+  if (valor == null) return [];
+  return Array.isArray(valor) ? valor : [valor];
+}
+
+/**
+ * Operadores disponibles. Cada uno recibe (args, mov, ctx) y devuelve booleano.
+ * Añadir uno nuevo aqui lo hace utilizable por cualquier regla sin tocar nada mas.
+ */
+const OPERADORES = {
+  and: (args, mov, ctx) => args.every((a) => evaluar(a, mov, ctx)),
+  or: (args, mov, ctx) => args.some((a) => evaluar(a, mov, ctx)),
+  not: (args, mov, ctx) => !evaluar(args[0], mov, ctx),
+  siempre: () => true,
+
+  /** La categoria del movimiento esta en la lista. */
+  categoriaEn: (args, mov) => args.includes(mov.categoryId),
+
+  /** La categoria pertenece a alguno de los grupos indicados (catalogo). */
+  grupoEn: (args, mov, ctx) => {
+    const cat = ctx.categorias?.[mov.categoryId];
+    return cat ? args.includes(cat.grupo) : false;
+  },
+
+  /** El movimiento lleva alguna de estas etiquetas. */
+  tagEn: (args, mov) => comoLista(mov.tags).some((t) => args.includes(t)),
+
+  /** El bucket propuesto es uno de estos. */
+  bucketEs: (args, mov) => args.includes(mov.bucket),
+
+  /** El tipo es 'gasto' o 'ingreso'. */
+  tipoEs: (args, mov) => args.includes(mov.tipo),
+
+  /** El tipo de comercio declarado esta en la lista. */
+  comercioTipoEn: (args, mov) => args.includes(mov.comercioTipo),
+
+  /** Un campo booleano del movimiento es verdadero. */
+  campoVerdadero: (args, mov) => campo(mov, args[0]) === true,
+
+  /** Un campo es exactamente igual a un valor. */
+  campoEs: (args, mov) => campo(mov, args[0]) === args[1],
+
+  /** Un campo tiene valor (no vacio). */
+  campoPresente: (args, mov) => {
+    const v = campo(mov, args[0]);
+    return v !== undefined && v !== null && v !== '';
+  },
+
+  /** La nota tiene al menos N caracteres utiles. */
+  notaMinima: (args, mov) => (mov.nota ?? '').trim().length >= args[0],
+
+  /** El importe supera una fraccion del techo de su bucket. */
+  fraccionDelTechoMayorQue: (args, mov, ctx) => {
+    const techo = ctx.periodo?.techos?.[mov.bucket] ?? 0;
+    if (techo <= 0) return false;
+    return mov.importeCents / techo > args[0];
+  },
+
+  /** El importe supera una fraccion del techo de otro bucket concreto. */
+  fraccionDelTechoDeMayorQue: (args, mov, ctx) => {
+    const techo = ctx.periodo?.techos?.[args[0]] ?? 0;
+    if (techo <= 0) return false;
+    return mov.importeCents / techo > args[1];
+  },
+
+  /** La fecha local del movimiento es posterior a hoy. */
+  fechaFutura: (_args, mov, ctx) => Boolean(ctx.fechaHoy) && mov.localDate > ctx.fechaHoy,
+
+  /** Importe no positivo. */
+  importeNoPositivo: (_args, mov) => !(mov.importeCents > 0),
+
+  /** Importe absurdo: mas de N veces la mediana reciente. */
+  importeAtipico: (args, mov, ctx) => {
+    const mediana = ctx.medianaImporte ?? 0;
+    if (mediana <= 0) return false;
+    return mov.importeCents > mediana * args[0];
+  },
+
+  /** El movimiento apunta a un periodo ya cerrado. */
+  periodoCerrado: (_args, mov, ctx) => Boolean(ctx.periodosCerrados?.includes(mov.periodId)),
+
+  /** Modifica o corrige un movimiento existente. */
+  esCorreccion: (_args, mov) => Boolean(mov.corrigeA),
+
+  /**
+   * Hay al menos N movimientos previos a este bucket en las ultimas H horas.
+   * Cuenta el actual, de ahi el >= en vez de >.
+   */
+  conteoRecienteAlMenos: (args, mov, ctx) => {
+    const [bucket, horas, minimo] = args;
+    const recientes = ctx.movimientosRecientes ?? [];
+    const desde = (mov.ts ?? 0) - horas * 3_600_000;
+    const n = recientes.filter(
+      (m) => m.bucket === bucket && m.tipo === 'gasto' && m.ts >= desde && m.ts <= (mov.ts ?? 0),
+    ).length;
+    return n + 1 >= minimo;
+  },
+
+  /** Dia del mes del movimiento dentro de un rango. */
+  diaEntre: (args, mov) => {
+    const d = diaDeFecha(mov.localDate ?? '0000-00-00');
+    return d >= args[0] && d <= args[1];
+  },
+
+  // --- movimientos bancarios importados (dominio/banco) --------------------
+  // Leen el contrato neutro MovimientoBancario (docs/banco/DISEÑO.md §2). Sobre
+  // un movimiento manual de FINC devuelven false: no tienen esos campos.
+
+  /** La descripción del banco contiene alguno de los textos (sin tildes ni mayúsculas). */
+  descripcionContiene: (args, mov) => {
+    const d = normalizarTexto(mov.descripcion);
+    return d !== '' && args.some((t) => d.includes(normalizarTexto(t)));
+  },
+
+  sentidoEs: (args, mov) => args.includes(mov.sentido),
+  metodoEs: (args, mov) => args.includes(mov.metodo),
+  tipoCuentaEs: (args, mov) => args.includes(mov.tipoCuenta),
+  operacionEs: (args, mov) => args.includes(mov.operacion),
+
+  /** Categoría que puso el proveedor. Solo para reconocer operaciones, nunca para decidir techo. */
+  categoriaProveedorEn: (args, mov) => args.includes(mov.categoriaProveedor),
+
+  /** El documento (CPF/CNPJ) de la otra parte está en la lista. Compara solo dígitos. */
+  documentoContraparteEn: (args, mov) => {
+    const d = soloDigitos(mov.contraparte?.documento);
+    return d !== '' && args.some((x) => soloDigitos(x) === d);
+  },
+
+  /**
+   * El propio banco muestra el mismo documento a los dos lados: el dinero va
+   * de una cuenta tuya a otra tuya. Es un dato del movimiento, no una inferencia.
+   */
+  mismaPersona: (_args, mov) => {
+    const a = soloDigitos(mov.titular?.documento);
+    return a !== '' && a === soloDigitos(mov.contraparte?.documento);
+  },
+
+  /**
+   * El CNAE del comercio (actividad registrada en la Receita Federal) empieza
+   * por alguno de estos prefijos. Es un registro oficial, no una inferencia.
+   */
+  cnaeEmpiezaPor: (args, mov) => {
+    const c = soloDigitos(mov.comercio?.cnae);
+    return c !== '' && args.some((p) => c.startsWith(soloDigitos(p)));
+  },
+
+  /**
+   * La cuenta de la otra parte es una de estas:
+   * [{ banco, agencia?, cuenta? , titular? }]. Banco obligatorio, y además
+   * número de cuenta o nombre del titular.
+   */
+  cuentaContraparteEn: (args, mov) => args.some((c) => mismaCuenta(c, mov.contraparte)),
+
+  /** El banco (ISPB) de la otra parte está en la lista. */
+  bancoContraparteEn: (args, mov) => {
+    const b = soloDigitos(mov.contraparte?.banco);
+    return b !== '' && args.some((x) => soloDigitos(x) === b);
+  },
+
+  /** El comercio tiene uno de estos CNPJ. */
+  comercioCnpjEn: (args, mov) => {
+    const c = soloDigitos(mov.comercio?.cnpj ?? (mov.contraparte?.tipoDocumento === 'CNPJ' ? mov.contraparte?.documento : null));
+    return c !== '' && args.some((x) => soloDigitos(x) === c);
+  },
+
+  /** Importe en céntimos dentro de [min, max]; null deja el extremo abierto. */
+  importeEntre: (args, mov) => {
+    const [min, max] = args;
+    const v = mov.importeCents;
+    if (!Number.isFinite(v)) return false;
+    return (min == null || v >= min) && (max == null || v <= max);
+  },
+};
+
+/** Minúsculas, sin tildes ni espacios repetidos. */
+function normalizarTexto(texto) {
+  return String(texto ?? '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function soloDigitos(valor) {
+  return String(valor ?? '').replace(/\D/g, '');
+}
+
+/**
+ * Misma cuenta: el banco coincide y, además, el número de cuenta (si la regla
+ * lo trae) o el nombre del titular (si la regla lo trae). La agencia solo se
+ * compara si las dos partes la tienen.
+ */
+function mismaCuenta(a, b) {
+  if (!a || !b) return false;
+  const [ba, bb] = [soloDigitos(a.banco), soloDigitos(b.banco)];
+  if (!ba || !bb || ba !== bb) return false;
+
+  const ca = soloDigitos(a.cuenta).replace(/^0+/, '');
+  const ta = normalizarTexto(a.titular);
+  if (!ca && !ta) return false;
+
+  if (ca) {
+    const cb = soloDigitos(b.cuenta).replace(/^0+/, '');
+    if (!cb || ca !== cb) return false;
+    const [aa, ab] = [soloDigitos(a.agencia).replace(/^0+/, ''), soloDigitos(b.agencia).replace(/^0+/, '')];
+    if (aa && ab && aa !== ab) return false;
+  }
+  if (ta && ta !== normalizarTexto(b.nombre)) return false;
+  return true;
+}
+
+/**
+ * Evalua un nodo del AST.
+ * Un operador desconocido devuelve false en vez de lanzar: una regla rota no
+ * puede impedir que el usuario registre un gasto.
+ */
+function evaluar(nodo, mov, ctx = {}) {
+  if (nodo == null) return false;
+  if (typeof nodo === 'boolean') return nodo;
+  const fn = OPERADORES[nodo.op];
+  if (!fn) {
+    if (ctx.onOperadorDesconocido) ctx.onOperadorDesconocido(nodo.op);
+    return false;
+  }
+  return Boolean(fn(nodo.args ?? [], mov, ctx));
+}
+
+/**
+ * Describe en lenguaje natural que parte del predicado se cumplio.
+ * Es lo que convierte un rechazo en una explicacion (§7.3).
+ */
+function explicar(nodo, mov, ctx = {}) {
+  if (nodo == null) return [];
+  if (nodo.op === 'and' || nodo.op === 'or') {
+    return (nodo.args ?? []).flatMap((a) => explicar(a, mov, ctx));
+  }
+  if (nodo.op === 'not') return [];
+  if (!evaluar(nodo, mov, ctx)) return [];
+
+  const a = nodo.args ?? [];
+  switch (nodo.op) {
+    case 'categoriaEn':
+      return [`la categoría es «${ctx.categorias?.[mov.categoryId]?.nombre ?? mov.categoryId}»`];
+    case 'grupoEn':
+      return [`pertenece al grupo «${a.join(' o ')}»`];
+    case 'tagEn':
+      return [`lleva la etiqueta «${a.join(' o ')}»`];
+    case 'bucketEs':
+      return [`lo estás guardando en ${a.join(' o ')}`];
+    case 'comercioTipoEn':
+      return [`el comercio es de tipo «${a.join(' o ')}»`];
+    case 'fraccionDelTechoMayorQue':
+      return [`supera el ${Math.round(a[0] * 100)} % del techo`];
+    case 'fechaFutura':
+      return ['la fecha es posterior a hoy'];
+    case 'importeAtipico':
+      return [`el importe es ${a[0]}× mayor de lo habitual`];
+    case 'periodoCerrado':
+      return ['el mes ya está cerrado'];
+    case 'conteoRecienteAlMenos':
+      return [`es el ${a[2]}.º movimiento a ${a[0]} en ${a[1]} h`];
+    case 'descripcionContiene':
+      return [`la descripción del banco contiene «${a.find((t) => normalizarTexto(mov.descripcion).includes(normalizarTexto(t)))}»`];
+    case 'sentidoEs':
+      return [mov.sentido === 'credito' ? 'es una entrada de dinero' : 'es una salida de dinero'];
+    case 'metodoEs':
+      return [`el método es ${mov.metodo}`];
+    case 'tipoCuentaEs':
+      return [mov.tipoCuenta === 'tarjeta' ? 'es de la tarjeta de crédito' : 'es de la cuenta corriente'];
+    case 'categoriaProveedorEn':
+      return [`el banco lo clasifica como «${mov.categoriaProveedor}»`];
+    case 'documentoContraparteEn':
+      return ['el documento de la otra parte está en tu lista'];
+    case 'mismaPersona':
+      return ['el banco muestra tu mismo documento a los dos lados'];
+    case 'cuentaContraparteEn':
+      return ['la cuenta de destino u origen está en tu lista'];
+    case 'bancoContraparteEn':
+      return ['el banco de la otra parte está en tu lista'];
+    case 'comercioCnpjEn':
+      return ['el CNPJ del comercio está en la regla'];
+    case 'cnaeEmpiezaPor':
+      return [`la actividad oficial del comercio (CNAE ${mov.comercio?.cnae}) corresponde a esta categoría`];
+    case 'importeEntre':
+      return ['el importe está en el rango de la regla'];
+    default:
+      return [];
+  }
+}
+
+  __e.normalizarTexto = normalizarTexto;
+  __e.soloDigitos = soloDigitos;
+  __e.evaluar = evaluar;
+  __e.explicar = explicar;
+  __e.OPERADORES = OPERADORES;
+};
+
+__m['src/datos/cifrado-banco.js'] = function (__e, __req) {
+/**
+ * Cifrado para el dispositivo (ECIES con WebCrypto, sin dependencias).
+ *
+ * Cada movimiento se cifra con una clave efímera ECDH P-256 contra la clave
+ * pública del iPhone: HKDF-SHA-256 deriva una clave AES-GCM de 256 bits. La
+ * clave privada se genera en el teléfono como no exportable y nunca sale de él,
+ * así que quien lea D1 solo ve texto cifrado.
+ *
+ * El id externo va como dato autenticado (AAD): un cuerpo no puede moverse a
+ * la fila de otro movimiento sin que el descifrado falle.
+ *
+ * Formato: `v1.<clave efímera>.<iv>.<texto cifrado>`, cada parte en base64url.
+ * Funciona igual en el Worker, en Node (tests) y en Safari (la PWA descifra con
+ * `descifrar`).
+ */
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const INFO = enc.encode('finc/banco/v1');
+const CURVA = { name: 'ECDH', namedCurve: 'P-256' };
+
+function aB64u(bytes) {
+  let s = '';
+  for (const b of new Uint8Array(bytes)) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function deB64u(texto) {
+  const s = atob(texto.replace(/-/g, '+').replace(/_/g, '/'));
+  const bytes = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
+  return bytes;
+}
+
+async function claveAes(privada, publica, sal, usos) {
+  const secreto = await crypto.subtle.deriveBits({ name: 'ECDH', public: publica }, privada, 256);
+  const base = await crypto.subtle.importKey('raw', secreto, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: sal, info: INFO }, base, { name: 'AES-GCM', length: 256 }, false, usos);
+}
+
+/** Importa la clave pública del dispositivo (JWK, como la manda la PWA al emparejar). */
+async function importarClavePublica(jwk) {
+  if (!jwk || jwk.kty !== 'EC' || jwk.crv !== 'P-256' || !jwk.x || !jwk.y || jwk.d) {
+    throw new Error('CLAVE_PUBLICA_INVALIDA');
+  }
+  const { kty, crv, x, y } = jwk;
+  return crypto.subtle.importKey('jwk', { kty, crv, x, y, ext: true }, CURVA, true, []);
+}
+
+/** Genera el par del dispositivo. En la PWA: `extraible = false`. */
+async function generarParDispositivo({ extraible = false } = {}) {
+  const par = await crypto.subtle.generateKey(CURVA, extraible, ['deriveBits']);
+  const publicaJwk = await crypto.subtle.exportKey('jwk', par.publicKey);
+  return { privada: par.privateKey, publica: par.publicKey, publicaJwk };
+}
+
+/**
+ * @param {string} texto  normalmente JSON del movimiento
+ * @param {CryptoKey} clavePublica  del dispositivo
+ * @param {string} aad  id externo
+ */
+async function cifrar(texto, clavePublica, aad) {
+  const efimera = await crypto.subtle.generateKey(CURVA, true, ['deriveBits']);
+  const epk = new Uint8Array(await crypto.subtle.exportKey('raw', efimera.publicKey));
+  const aes = await claveAes(efimera.privateKey, clavePublica, epk, ['encrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, aes, enc.encode(texto));
+  return `v1.${aB64u(epk)}.${aB64u(iv)}.${aB64u(ct)}`;
+}
+
+/** Lo usa la PWA con su clave privada. Lanza si el texto fue alterado o no es suyo. */
+async function descifrar(sobre, clavePrivada, aad) {
+  const [version, epkB64, ivB64, ctB64] = String(sobre).split('.');
+  if (version !== 'v1' || !epkB64 || !ivB64 || !ctB64) throw new Error('SOBRE_INVALIDO');
+  const epk = deB64u(epkB64);
+  const publicaEfimera = await crypto.subtle.importKey('raw', epk, CURVA, false, []);
+  const aes = await claveAes(clavePrivada, publicaEfimera, epk, ['decrypt']);
+  const claro = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: deB64u(ivB64), additionalData: enc.encode(aad) }, aes, deB64u(ctB64));
+  return dec.decode(claro);
+}
+
+
+
+  __e.aB64u = aB64u;
+  __e.deB64u = deB64u;
+  __e.importarClavePublica = importarClavePublica;
+  __e.generarParDispositivo = generarParDispositivo;
+  __e.cifrar = cifrar;
+  __e.descifrar = descifrar;
+};
+
 __m['src/dominio/redondeo.js'] = function (__e, __req) {
 /**
  * Reparto en cantidades redondas.
@@ -7813,186 +9995,362 @@ function etiquetaDestino(destino) {
   __e.OPCIONES = OPCIONES;
 };
 
-__m['src/dominio/predicados.js'] = function (__e, __req) {
+__m['src/dominio/banco/reglas-banco.js'] = function (__e, __req) {
 /**
- * Evaluador del AST de predicados de las reglas (§7.1).
+ * Reglas bancarias: de un MovimientoBancario a una intención de FINC.
  *
- * Las condiciones de las reglas son datos, no funciones. Eso permite
- * guardarlas en IndexedDB, versionarlas, evaluarlas en un worker y —lo que
- * de verdad importa— explicarle al usuario que condicion concreta se cumplio,
- * en su idioma, en vez de mostrarle el identificador de la regla.
+ * Son datos, igual que las reglas núcleo (dominio/reglas.js), y se evalúan con
+ * el mismo evaluador de predicados. Primera coincidencia gana:
+ *
+ *   100–199  internos: SOLO cuentas habilitadas como propias (D9) y rescates
+ *            de Caixinha, que además abren un recordatorio de reposición (D11)
+ *   200–299  operaciones bancarias conocidas (aporte a Caixinha, factura, nómina)
+ *   300–599  tus reglas
+ *   600–649  actividad oficial del comercio (CNAE → categoría, D10)
+ *   650–699  palabras genéricas de la descripción (supermercado, farmácia…, D10)
+ *   700–799  reembolsos y ajustes
+ *   800–899  ingresos de terceros por defecto (D5)
+ *   —        sin coincidencia: pendiente. Nunca una categoría inventada.
+ *
+ * Que un movimiento lleve tu CPF no lo hace interno: si la cuenta no está
+ * habilitada como propia, es ingreso o gasto.
+ *
+ * Cada salida dice qué hacer, no lo hace: el registro lo decide después el
+ * motor núcleo de FINC (D3).
  */
 
-const { diaDeFecha } = __req('src/dominio/periodo.js');
+const { ORDEN } = __req('src/dominio/buckets.js');
+const { POR_ID: CATEGORIAS } = __req('src/dominio/categorias.js');
+const { prioridadUsuario, validarReglaUsuario } = __req('src/dominio/banco/propios.js');
+const { prefijosPorCategoria, TABLA_TEXTO } = __req('src/dominio/banco/cnae.js');
 
-/** Lee un campo del movimiento admitiendo rutas con punto. */
-function campo(mov, ruta) {
-  return ruta.split('.').reduce((o, k) => (o == null ? undefined : o[k]), mov);
-}
+const op = (o, ...args) => ({ op: o, args });
+const y = (...args) => ({ op: 'and', args });
+const no = (a) => ({ op: 'not', args: [a] });
 
-function comoLista(valor) {
-  if (valor == null) return [];
-  return Array.isArray(valor) ? valor : [valor];
+const PALABRAS_FACTURA = ['pagamento de fatura', 'pagamento da fatura', 'pagamento fatura', 'fatura do cartao'];
+const PALABRAS_REEMBOLSO = ['estorno', 'reembolso', 'devolucao', 'chargeback'];
+
+/**
+ * @param {ReturnType<import('./propios.js').normalizarConfiguracion>} config
+ * @returns {Array} reglas base
+ */
+function reglasBase(config) {
+  const r = [];
+
+  // --- 100: internos ------------------------------------------------------
+
+  r.push({
+    id: 'B-101',
+    prioridad: 101,
+    nombre: 'Rescate de Caixinha',
+    cuando: y(op('metodoEs', 'inversion'), op('sentidoEs', 'credito'), op('descripcionContiene', 'resgate')),
+    entonces: { accion: 'rescate' },
+    porque: 'Sacar de la Caixinha no es un ingreso: es dinero tuyo que debes reponer. Queda un recordatorio hasta que lo repongas.',
+  });
+
+  if (config.propios.cuentas.length) {
+    r.push({
+      id: 'B-110',
+      prioridad: 110,
+      nombre: 'Cuenta propia habilitada',
+      cuando: op('cuentaContraparteEn', ...config.propios.cuentas),
+      entonces: { accion: 'interno' },
+      porque: 'La otra cuenta es una de las que habilitaste como tuyas: ni gasto ni ingreso.',
+    });
+  }
+
+  // --- 200: operaciones conocidas -----------------------------------------
+
+  r.push({
+    id: 'B-201',
+    prioridad: 201,
+    nombre: 'Aporte a Caixinha',
+    cuando: y(op('metodoEs', 'inversion'), op('sentidoEs', 'debito'), op('descripcionContiene', 'aplicacao')),
+    entonces: { accion: 'aporte' },
+    porque: 'Primero repone lo que sacaste; lo que sobre es un aporte a uno de tus destinos en Caixinha (D4, D11).',
+  });
+
+  r.push({
+    id: 'B-210',
+    prioridad: 210,
+    nombre: 'Pago de factura',
+    cuando: y(op('sentidoEs', 'debito'), op('tipoCuentaEs', 'corriente'), op('descripcionContiene', ...PALABRAS_FACTURA)),
+    entonces: { accion: 'liquidacion' },
+    porque: 'Pagar la factura liquida compras que ya contaron como gasto: no es un segundo gasto.',
+  });
+
+  if (config.bancosTarjetaPropia.length) {
+    r.push({
+      id: 'B-211',
+      prioridad: 211,
+      nombre: 'Pago de factura a tu banco',
+      cuando: y(op('sentidoEs', 'debito'), op('categoriaProveedorEn', 'Credit card payment'), op('bancoContraparteEn', ...config.bancosTarjetaPropia)),
+      entonces: { accion: 'liquidacion' },
+      porque: 'Pago de la tarjeta de tu propio banco: liquida compras ya contadas.',
+    });
+  }
+
+  r.push({
+    id: 'B-212',
+    prioridad: 212,
+    nombre: 'Pago recibido en la tarjeta',
+    cuando: y(op('tipoCuentaEs', 'tarjeta'), op('sentidoEs', 'credito'), op('descripcionContiene', 'pagamento')),
+    entonces: { accion: 'liquidacion' },
+    porque: 'Es la otra cara del pago de la factura.',
+  });
+
+  r.push({
+    id: 'B-215',
+    prioridad: 215,
+    nombre: 'Pago de tarjeta de otro banco',
+    cuando: y(op('sentidoEs', 'debito'), op('categoriaProveedorEn', 'Credit card payment')),
+    entonces: { accion: 'pendiente', motivo: 'PAGO_TARJETA_OTRO_BANCO' },
+    porque: 'Las compras de esa tarjeta no se importan: decide tú si este pago es gasto o liquidación.',
+  });
+
+  if (config.pagadoresNomina.length) {
+    r.push({
+      id: 'B-220',
+      prioridad: 220,
+      nombre: 'Nómina',
+      cuando: y(op('sentidoEs', 'credito'), op('documentoContraparteEn', ...config.pagadoresNomina)),
+      entonces: { accion: 'nomina' },
+      porque: 'Viene de un pagador que marcaste como nómina: se concilia con el ingreso mensual normal, no se suma otra vez (D5).',
+    });
+  }
+
+  // --- 600: actividad oficial del comercio (CNAE) --------------------------
+
+  let n = 0;
+  for (const [categoryId, prefijos] of prefijosPorCategoria()) {
+    const cat = CATEGORIAS[categoryId];
+    if (!cat?.defaultBucket) continue;
+    n += 1;
+    r.push({
+      id: `CNAE:${categoryId}`,
+      prioridad: 600 + n,
+      nombre: `Comercio de ${cat.nombre.toLowerCase()} (CNAE)`,
+      cuando: y(op('sentidoEs', 'debito'), op('cnaeEmpiezaPor', ...prefijos)),
+      entonces: { accion: 'gasto', bucket: cat.defaultBucket, categoryId },
+      porque: 'La actividad con la que el comercio está registrado en la Receita Federal corresponde a esta categoría (D10).',
+    });
+  }
+
+  // --- 650: palabras genéricas en la descripción ------------------------
+
+  TABLA_TEXTO.forEach((t, i) => {
+    const cat = CATEGORIAS[t.categoryId];
+    if (!cat?.defaultBucket) return;
+    const condiciones = [op('sentidoEs', 'debito'), op('descripcionContiene', ...t.palabras)];
+    if (t.excluir.length) condiciones.push(no(op('descripcionContiene', ...t.excluir)));
+    r.push({
+      id: `TEXTO:${t.categoryId}`,
+      prioridad: 650 + i,
+      nombre: `Descripción de ${cat.nombre.toLowerCase()}`,
+      cuando: y(...condiciones),
+      entonces: { accion: 'gasto', bucket: cat.defaultBucket, categoryId: t.categoryId },
+      porque: 'La descripción del banco nombra este tipo de negocio. Va después del CNAE, que es el registro oficial (D10).',
+    });
+  });
+
+  // --- 700: reembolsos y ajustes ------------------------------------------
+
+  r.push({
+    id: 'B-701',
+    prioridad: 701,
+    nombre: 'Reembolso o estorno',
+    cuando: y(op('sentidoEs', 'credito'), op('descripcionContiene', ...PALABRAS_REEMBOLSO)),
+    entonces: { accion: 'reembolso', categoryId: 'otro-ingreso' },
+    porque: 'Una devolución entra como ingreso informal (D7).',
+  });
+
+  r.push({
+    id: 'B-710',
+    prioridad: 710,
+    nombre: 'Cashback',
+    cuando: y(op('sentidoEs', 'credito'), op('categoriaProveedorEn', 'Cashback')),
+    entonces: { accion: 'ingreso', categoryId: 'otro-ingreso' },
+    porque: 'El cashback es un ingreso pequeño: entra como ingreso informal.',
+  });
+
+  // --- 800: ingresos de terceros por defecto ------------------------------
+
+  r.push({
+    id: 'B-801',
+    prioridad: 801,
+    nombre: 'Pix recibido',
+    cuando: y(op('sentidoEs', 'credito'), op('metodoEs', 'pix'), op('tipoCuentaEs', 'corriente')),
+    entonces: { accion: 'ingreso', categoryId: 'otro-ingreso' },
+    porque: 'Un Pix recibido de una cuenta que no habilitaste como propia es un ingreso informal (D5, D9).',
+  });
+
+  return r;
 }
 
 /**
- * Operadores disponibles. Cada uno recibe (args, mov, ctx) y devuelve booleano.
- * Añadir uno nuevo aqui lo hace utilizable por cualquier regla sin tocar nada mas.
+ * Reglas del usuario, validadas y en su franja. Las inválidas se devuelven
+ * aparte para enseñarlas en Ajustes; nunca se aplican.
  */
-const OPERADORES = {
-  and: (args, mov, ctx) => args.every((a) => evaluar(a, mov, ctx)),
-  or: (args, mov, ctx) => args.some((a) => evaluar(a, mov, ctx)),
-  not: (args, mov, ctx) => !evaluar(args[0], mov, ctx),
-  siempre: () => true,
+function reglasDelUsuario(config, { destinos } = {}) {
+  const validas = [];
+  const invalidas = [];
+  for (const regla of config.reglas ?? []) {
+    if (regla?.activa === false) continue;
+    const v = validarReglaUsuario(regla, { destinos });
+    if (!v.ok) {
+      invalidas.push({ id: regla?.id ?? null, errores: v.errores });
+      continue;
+    }
+    validas.push({ ...regla, prioridad: prioridadUsuario(regla.prioridad), usuario: true });
+  }
+  return { validas, invalidas };
+}
 
-  /** La categoria del movimiento esta en la lista. */
-  categoriaEn: (args, mov) => args.includes(mov.categoryId),
+/** Todas las reglas, ordenadas. Empate de prioridad: el id decide, para que el orden sea estable. */
+function componerReglasBanco(config, opciones = {}) {
+  const { validas, invalidas } = reglasDelUsuario(config, opciones);
+  const reglas = [...reglasBase(config), ...validas].sort((a, b) => a.prioridad - b.prioridad || (a.id < b.id ? -1 : 1));
+  return { reglas, invalidas };
+}
 
-  /** La categoria pertenece a alguno de los grupos indicados (catalogo). */
-  grupoEn: (args, mov, ctx) => {
-    const cat = ctx.categorias?.[mov.categoryId];
-    return cat ? args.includes(cat.grupo) : false;
-  },
 
-  /** El movimiento lleva alguna de estas etiquetas. */
-  tagEn: (args, mov) => comoLista(mov.tags).some((t) => args.includes(t)),
 
-  /** El bucket propuesto es uno de estos. */
-  bucketEs: (args, mov) => args.includes(mov.bucket),
-
-  /** El tipo es 'gasto' o 'ingreso'. */
-  tipoEs: (args, mov) => args.includes(mov.tipo),
-
-  /** El tipo de comercio declarado esta en la lista. */
-  comercioTipoEn: (args, mov) => args.includes(mov.comercioTipo),
-
-  /** Un campo booleano del movimiento es verdadero. */
-  campoVerdadero: (args, mov) => campo(mov, args[0]) === true,
-
-  /** Un campo es exactamente igual a un valor. */
-  campoEs: (args, mov) => campo(mov, args[0]) === args[1],
-
-  /** Un campo tiene valor (no vacio). */
-  campoPresente: (args, mov) => {
-    const v = campo(mov, args[0]);
-    return v !== undefined && v !== null && v !== '';
-  },
-
-  /** La nota tiene al menos N caracteres utiles. */
-  notaMinima: (args, mov) => (mov.nota ?? '').trim().length >= args[0],
-
-  /** El importe supera una fraccion del techo de su bucket. */
-  fraccionDelTechoMayorQue: (args, mov, ctx) => {
-    const techo = ctx.periodo?.techos?.[mov.bucket] ?? 0;
-    if (techo <= 0) return false;
-    return mov.importeCents / techo > args[0];
-  },
-
-  /** El importe supera una fraccion del techo de otro bucket concreto. */
-  fraccionDelTechoDeMayorQue: (args, mov, ctx) => {
-    const techo = ctx.periodo?.techos?.[args[0]] ?? 0;
-    if (techo <= 0) return false;
-    return mov.importeCents / techo > args[1];
-  },
-
-  /** La fecha local del movimiento es posterior a hoy. */
-  fechaFutura: (_args, mov, ctx) => Boolean(ctx.fechaHoy) && mov.localDate > ctx.fechaHoy,
-
-  /** Importe no positivo. */
-  importeNoPositivo: (_args, mov) => !(mov.importeCents > 0),
-
-  /** Importe absurdo: mas de N veces la mediana reciente. */
-  importeAtipico: (args, mov, ctx) => {
-    const mediana = ctx.medianaImporte ?? 0;
-    if (mediana <= 0) return false;
-    return mov.importeCents > mediana * args[0];
-  },
-
-  /** El movimiento apunta a un periodo ya cerrado. */
-  periodoCerrado: (_args, mov, ctx) => Boolean(ctx.periodosCerrados?.includes(mov.periodId)),
-
-  /** Modifica o corrige un movimiento existente. */
-  esCorreccion: (_args, mov) => Boolean(mov.corrigeA),
-
-  /**
-   * Hay al menos N movimientos previos a este bucket en las ultimas H horas.
-   * Cuenta el actual, de ahi el >= en vez de >.
-   */
-  conteoRecienteAlMenos: (args, mov, ctx) => {
-    const [bucket, horas, minimo] = args;
-    const recientes = ctx.movimientosRecientes ?? [];
-    const desde = (mov.ts ?? 0) - horas * 3_600_000;
-    const n = recientes.filter(
-      (m) => m.bucket === bucket && m.tipo === 'gasto' && m.ts >= desde && m.ts <= (mov.ts ?? 0),
-    ).length;
-    return n + 1 >= minimo;
-  },
-
-  /** Dia del mes del movimiento dentro de un rango. */
-  diaEntre: (args, mov) => {
-    const d = diaDeFecha(mov.localDate ?? '0000-00-00');
-    return d >= args[0] && d <= args[1];
-  },
+  __e.ORDEN = ORDEN;
+  __e.reglasBase = reglasBase;
+  __e.reglasDelUsuario = reglasDelUsuario;
+  __e.componerReglasBanco = componerReglasBanco;
 };
 
+__m['src/dominio/banco/cnae.js'] = function (__e, __req) {
 /**
- * Evalua un nodo del AST.
- * Un operador desconocido devuelve false en vez de lanzar: una regla rota no
- * puede impedir que el usuario registre un gasto.
+ * CNAE → categoría de FINC.
+ *
+ * El CNAE (Classificação Nacional de Atividades Econômicas, IBGE) es la
+ * actividad con la que cada comercio está registrado en la Receita Federal.
+ * Pluggy lo envía en `merchant.cnae` (p. ej. «4711302»). Es un registro
+ * oficial, público y estable: sirve para cualquier comercio de Brasil sin
+ * intervención manual y sin que ningún modelo decida nada.
+ *
+ * Criterio de la tabla: solo actividades inequívocas. Lo ambiguo (perfumería,
+ * que puede ser higiene o estética; taxis y apps, que pueden ser o no
+ * transporte al trabajo; educación superior; TV de pago) queda fuera y el
+ * movimiento va a Pendientes.
+ *
+ * El techo NO se decide aquí: sale del catálogo de FINC (`defaultBucket`), y
+ * después las reglas núcleo pueden corregirlo (p. ej. R-03 con restaurantes).
+ *
+ * Las categorías son las del catálogo existente (dominio/categorias.js).
+ * Prefijos sin dígitos de control: división (2), grupo (3) o clase (4).
  */
-function evaluar(nodo, mov, ctx = {}) {
-  if (nodo == null) return false;
-  if (typeof nodo === 'boolean') return nodo;
-  const fn = OPERADORES[nodo.op];
-  if (!fn) {
-    if (ctx.onOperadorDesconocido) ctx.onOperadorDesconocido(nodo.op);
-    return false;
+
+const { POR_ID: CATEGORIAS } = __req('src/dominio/categorias.js');
+const { soloDigitos } = __req('src/dominio/predicados.js');
+
+const VERSION_TABLA_CNAE = 1;
+
+const TABLA_CNAE = [
+  // --- Esenciales ---------------------------------------------------------
+  { prefijo: '4711', categoryId: 'mercado', actividad: 'Hipermercados y supermercados' },
+  { prefijo: '4712', categoryId: 'mercado', actividad: 'Minimercados, mercearias y armazéns' },
+  { prefijo: '4721', categoryId: 'mercado', actividad: 'Panaderías, lácteos y dulces' },
+  { prefijo: '4722', categoryId: 'mercado', actividad: 'Carnicerías y pescaderías' },
+  { prefijo: '4724', categoryId: 'mercado', actividad: 'Frutas y verduras' },
+  { prefijo: '4729', categoryId: 'mercado', actividad: 'Otros alimentos' },
+  { prefijo: '4771', categoryId: 'salud', actividad: 'Farmacias' },
+  { prefijo: '861', categoryId: 'salud', actividad: 'Hospitales' },
+  { prefijo: '863', categoryId: 'salud', actividad: 'Atención médica ambulatoria y odontológica' },
+  { prefijo: '864', categoryId: 'salud', actividad: 'Diagnóstico y laboratorios' },
+  { prefijo: '865', categoryId: 'salud', actividad: 'Profesionales de la salud' },
+  { prefijo: '869', categoryId: 'salud', actividad: 'Otras actividades de salud' },
+  { prefijo: '4731', categoryId: 'transporte', actividad: 'Combustibles' },
+  { prefijo: '4912', categoryId: 'transporte', actividad: 'Metro y tren urbano' },
+  { prefijo: '4921', categoryId: 'transporte', actividad: 'Autobús urbano' },
+  { prefijo: '4922', categoryId: 'transporte', actividad: 'Autobús intermunicipal' },
+  { prefijo: '351', categoryId: 'servicios', actividad: 'Energía eléctrica' },
+  { prefijo: '3520', categoryId: 'servicios', actividad: 'Gas canalizado' },
+  { prefijo: '3600', categoryId: 'servicios', actividad: 'Agua' },
+  { prefijo: '611', categoryId: 'internet', actividad: 'Telefonía fija' },
+  { prefijo: '612', categoryId: 'internet', actividad: 'Telefonía móvil' },
+  { prefijo: '613', categoryId: 'internet', actividad: 'Telecomunicaciones por satélite' },
+  { prefijo: '6190', categoryId: 'internet', actividad: 'Proveedores de internet' },
+  { prefijo: '6511', categoryId: 'seguros', actividad: 'Seguros de vida' },
+  { prefijo: '6512', categoryId: 'seguros', actividad: 'Seguros no vida' },
+  { prefijo: '6550', categoryId: 'seguros', actividad: 'Planes de salud' },
+  { prefijo: '7500', categoryId: 'mascota-salud', actividad: 'Veterinarias' },
+  { prefijo: '851', categoryId: 'educacion', actividad: 'Educación infantil y fundamental' },
+  { prefijo: '852', categoryId: 'educacion', actividad: 'Educación media' },
+
+  // --- Recompensas --------------------------------------------------------
+  { prefijo: '5611', categoryId: 'restaurante', actividad: 'Restaurantes, bares y cafeterías' },
+  { prefijo: '5612', categoryId: 'restaurante', actividad: 'Comida ambulante' },
+  { prefijo: '5620', categoryId: 'restaurante', actividad: 'Catering y comida a domicilio' },
+  { prefijo: '5510', categoryId: 'viaje', actividad: 'Hoteles' },
+  { prefijo: '5590', categoryId: 'viaje', actividad: 'Otros alojamientos' },
+  { prefijo: '511', categoryId: 'viaje', actividad: 'Transporte aéreo de pasajeros' },
+  { prefijo: '7911', categoryId: 'viaje', actividad: 'Agencias de viajes' },
+  { prefijo: '5914', categoryId: 'ocio', actividad: 'Cines' },
+  { prefijo: '9001', categoryId: 'ocio', actividad: 'Espectáculos y artes escénicas' },
+  { prefijo: '9329', categoryId: 'ocio', actividad: 'Otras actividades de ocio' },
+  { prefijo: '4781', categoryId: 'ropa', actividad: 'Ropa y accesorios' },
+  { prefijo: '4782', categoryId: 'ropa', actividad: 'Calzado' },
+  { prefijo: '9602', categoryId: 'belleza', actividad: 'Peluquerías y estética' },
+  { prefijo: '9200', categoryId: 'apuesta', actividad: 'Loterías y apuestas' },
+];
+
+/** La entrada más específica (prefijo más largo) que corresponde a un CNAE. */
+function buscarCnae(cnae) {
+  const c = soloDigitos(cnae);
+  if (!c) return null;
+  let mejor = null;
+  for (const e of TABLA_CNAE) {
+    if (c.startsWith(e.prefijo) && (!mejor || e.prefijo.length > mejor.prefijo.length)) mejor = e;
   }
-  return Boolean(fn(nodo.args ?? [], mov, ctx));
+  return mejor;
+}
+
+/** Techo que corresponde a una entrada: el del catálogo de FINC. */
+function techoDe(entrada) {
+  return CATEGORIAS[entrada?.categoryId]?.defaultBucket ?? null;
+}
+
+/** Prefijos agrupados por categoría, para construir una regla por categoría. */
+function prefijosPorCategoria() {
+  const mapa = new Map();
+  for (const e of TABLA_CNAE) {
+    if (!mapa.has(e.categoryId)) mapa.set(e.categoryId, []);
+    mapa.get(e.categoryId).push(e.prefijo);
+  }
+  return mapa;
 }
 
 /**
- * Describe en lenguaje natural que parte del predicado se cumplio.
- * Es lo que convierte un rechazo en una explicacion (§7.3).
+ * Segunda capa: palabras genéricas en la descripción del banco (D10).
+ *
+ * Para compras sin datos del comercio (las de tarjeta de débito no los traen).
+ * Solo palabras comunes del portugués que nombran el tipo de negocio, nunca
+ * marcas, y con exclusiones explícitas para lo que se parece pero no es: «Mercado
+ * Livre» o «Mercado Pago» contienen «mercado» y no son supermercados.
+ *
+ * Va DESPUÉS del CNAE: el registro oficial manda sobre el texto.
  */
-function explicar(nodo, mov, ctx = {}) {
-  if (nodo == null) return [];
-  if (nodo.op === 'and' || nodo.op === 'or') {
-    return (nodo.args ?? []).flatMap((a) => explicar(a, mov, ctx));
-  }
-  if (nodo.op === 'not') return [];
-  if (!evaluar(nodo, mov, ctx)) return [];
+const TABLA_TEXTO = [
+  {
+    categoryId: 'mercado',
+    palabras: ['supermercado', 'mercado', 'atacadao', 'atacarejo', 'hortifruti', 'sacolao', 'quitanda', 'acougue', 'padaria', 'mercearia'],
+    excluir: ['mercado livre', 'mercadolivre', 'mercado pago', 'mercadopago'],
+  },
+  { categoryId: 'salud', palabras: ['farmacia', 'drogaria'], excluir: [] },
+  { categoryId: 'transporte', palabras: ['auto posto', 'posto de combustivel', 'combustivel'], excluir: [] },
+  { categoryId: 'restaurante', palabras: ['restaurante', 'lanchonete', 'pizzaria', 'churrascaria'], excluir: [] },
+];
 
-  const a = nodo.args ?? [];
-  switch (nodo.op) {
-    case 'categoriaEn':
-      return [`la categoría es «${ctx.categorias?.[mov.categoryId]?.nombre ?? mov.categoryId}»`];
-    case 'grupoEn':
-      return [`pertenece al grupo «${a.join(' o ')}»`];
-    case 'tagEn':
-      return [`lleva la etiqueta «${a.join(' o ')}»`];
-    case 'bucketEs':
-      return [`lo estás guardando en ${a.join(' o ')}`];
-    case 'comercioTipoEn':
-      return [`el comercio es de tipo «${a.join(' o ')}»`];
-    case 'fraccionDelTechoMayorQue':
-      return [`supera el ${Math.round(a[0] * 100)} % del techo`];
-    case 'fechaFutura':
-      return ['la fecha es posterior a hoy'];
-    case 'importeAtipico':
-      return [`el importe es ${a[0]}× mayor de lo habitual`];
-    case 'periodoCerrado':
-      return ['el mes ya está cerrado'];
-    case 'conteoRecienteAlMenos':
-      return [`es el ${a[2]}.º movimiento a ${a[0]} en ${a[1]} h`];
-    default:
-      return [];
-  }
-}
-
-  __e.evaluar = evaluar;
-  __e.explicar = explicar;
-  __e.OPERADORES = OPERADORES;
+  __e.buscarCnae = buscarCnae;
+  __e.techoDe = techoDe;
+  __e.prefijosPorCategoria = prefijosPorCategoria;
+  __e.VERSION_TABLA_CNAE = VERSION_TABLA_CNAE;
+  __e.TABLA_CNAE = TABLA_CNAE;
+  __e.TABLA_TEXTO = TABLA_TEXTO;
 };
 
 __req('src/app/main.js');

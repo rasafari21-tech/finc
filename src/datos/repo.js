@@ -367,6 +367,65 @@ export function crearRepo(motor, boveda) {
       );
     },
 
+    // --- bandeja bancaria (v3) -------------------------------------------
+
+    async bancoRegistro(idExterno) {
+      const crudo = await motor.obtener('banco', idExterno);
+      return crudo ? abrir('banco', crudo) : null;
+    },
+
+    async guardarBanco(registro) {
+      await motor.guardar('banco', await sellar('banco', registro));
+      return registro;
+    },
+
+    async bancoPorEstado(estado) {
+      const crudos = await motor.porIndice('banco', 'estado', { desde: estado, hasta: estado });
+      const abiertos = await abrirVarios('banco', crudos);
+      return abiertos.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+    },
+
+    async bancoPorMovimiento(movementId) {
+      if (!movementId) return null;
+      const crudos = await motor.porIndice('banco', 'movementId', { desde: movementId, hasta: movementId });
+      const abiertos = await abrirVarios('banco', crudos);
+      return abiertos[0] ?? null;
+    },
+
+    async bancoTodos() {
+      const crudos = await motor.todos('banco');
+      return abrirVarios('banco', crudos);
+    },
+
+    /** Estado bancario: configuración, cursor, conexión, reposiciones. */
+    async estadoBanco() {
+      return (await repo.ajuste('banco')) ?? {};
+    },
+
+    async guardarEstadoBanco(parcial) {
+      const actual = await repo.estadoBanco();
+      const { key, ...resto } = { ...actual, ...parcial };
+      await repo.guardarAjuste('banco', resto);
+      return resto;
+    },
+
+    /**
+     * Par de claves del dispositivo para la pasarela. Va SIN sellar, como la
+     * configuración de la bóveda: la clave privada es un CryptoKey no
+     * exportable que IndexedDB guarda tal cual y que nadie puede leer en bruto.
+     */
+    async dispositivoBanco() {
+      return motor.obtener('settings', 'dispositivoBanco');
+    },
+
+    async guardarDispositivoBanco(registro) {
+      await motor.guardar('settings', { key: 'dispositivoBanco', ...registro });
+    },
+
+    async borrarDispositivoBanco() {
+      await motor.borrar('settings', 'dispositivoBanco');
+    },
+
     // --- mantenimiento ----------------------------------------------------
 
     async vaciar() {

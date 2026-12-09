@@ -1,0 +1,110 @@
+# Despliega la pasarela FINC en Cloudflare (plan gratuito), sin ordenador.
+#
+# Se lanza al subir a la rama de la integración un cambio en
+# `pasarela/.desplegar` (basta con cambiar la fecha que contiene).
+#
+# Secretos del repositorio (Settings → Secrets and variables → Actions):
+#   CLOUDFLARE_API_TOKEN   token con permisos «Workers Scripts: Edit» y «D1: Edit»
+#   CLOUDFLARE_ACCOUNT_ID  id de tu cuenta de Cloudflare
+#   PLUGGY_CLIENT_ID, PLUGGY_CLIENT_SECRET, PLUGGY_ITEM_ID
+#   CODIGO_EMPAREJAR       frase larga (24+ caracteres) que solo tú conoces
+#
+# El repositorio es público: este flujo no imprime ningún secreto ni dato.
+
+name: desplegar-pasarela
+
+on:
+  push:
+    branches: [claude/finc-nubank-integration-hpgcza]
+    paths:
+      - pasarela/.desplegar
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desplegar-pasarela
+  cancel-in-progress: false
+
+jobs:
+  desplegar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER: npx --yes wrangler@4.172.1
+    defaults:
+      run:
+        working-directory: pasarela
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Comprobar secretos
+        env:
+          A: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          B: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          C: ${{ secrets.PLUGGY_CLIENT_ID }}
+          D: ${{ secrets.PLUGGY_CLIENT_SECRET }}
+          E: ${{ secrets.PLUGGY_ITEM_ID }}
+          F: ${{ secrets.CODIGO_EMPAREJAR }}
+        run: |
+          faltan=""
+          [ -z "$A" ] && faltan="$faltan CLOUDFLARE_API_TOKEN"
+          [ -z "$B" ] && faltan="$faltan CLOUDFLARE_ACCOUNT_ID"
+          [ -z "$C" ] && faltan="$faltan PLUGGY_CLIENT_ID"
+          [ -z "$D" ] && faltan="$faltan PLUGGY_CLIENT_SECRET"
+          [ -z "$E" ] && faltan="$faltan PLUGGY_ITEM_ID"
+          [ -z "$F" ] && faltan="$faltan CODIGO_EMPAREJAR"
+          if [ -n "$faltan" ]; then echo "::error::Faltan secretos:$faltan"; exit 1; fi
+          if [ ${#F} -lt 24 ]; then echo "::error::CODIGO_EMPAREJAR debe tener al menos 24 caracteres"; exit 1; fi
+
+      - name: Pruebas de la pasarela
+        working-directory: .
+        run: node --test "pasarela/test/*.test.js"
+
+      - name: Base de datos D1 (crear si no existe)
+        run: |
+          id_de() {
+            $WRANGLER d1 list --json 2>/dev/null | node -e '
+              let t = ""; process.stdin.on("data", (d) => (t += d)).on("end", () => {
+                try {
+                  const l = JSON.parse(t.slice(t.indexOf("[")));
+                  const db = l.find((x) => x.name === "finc-banco");
+                  process.stdout.write(db ? String(db.uuid ?? db.id ?? db.database_id ?? "") : "");
+                } catch { process.stdout.write(""); }
+              });'
+          }
+          ID="$(id_de)"
+          if [ -z "$ID" ]; then
+            $WRANGLER d1 create finc-banco > /dev/null
+            ID="$(id_de)"
+          fi
+          if [ -z "$ID" ]; then echo "::error::No se pudo crear ni encontrar la base finc-banco"; exit 1; fi
+          sed -i "s/REEMPLAZAR_CON_EL_ID_DE_D1/$ID/" wrangler.toml
+          $WRANGLER d1 execute finc-banco --remote --file=esquema.sql --yes > /dev/null
+          echo "Base D1 lista."
+
+      - name: Desplegar el Worker
+        run: |
+          $WRANGLER deploy > despliegue.log 2>&1 || { tail -20 despliegue.log; exit 1; }
+          URL="$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' despliegue.log | head -1)"
+          echo "### Pasarela desplegada" >> "$GITHUB_STEP_SUMMARY"
+          echo "Dirección para emparejar en FINC: \`$URL\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Secretos del Worker
+        env:
+          PLUGGY_CLIENT_ID: ${{ secrets.PLUGGY_CLIENT_ID }}
+          PLUGGY_CLIENT_SECRET: ${{ secrets.PLUGGY_CLIENT_SECRET }}
+          PLUGGY_ITEM_ID: ${{ secrets.PLUGGY_ITEM_ID }}
+          CODIGO_EMPAREJAR: ${{ secrets.CODIGO_EMPAREJAR }}
+        run: |
+          node -e '
+            const k = ["PLUGGY_CLIENT_ID", "PLUGGY_CLIENT_SECRET", "PLUGGY_ITEM_ID", "CODIGO_EMPAREJAR"];
+            process.stdout.write(JSON.stringify(Object.fromEntries(k.map((x) => [x, process.env[x].trim()]))));
+          ' | $WRANGLER secret bulk > /dev/null
+          echo "Secretos cargados."

@@ -142,7 +142,7 @@ export function filaMovimiento(mov, categorias, tocable = false) {
       <span class="v ${signo}">${mov.tipo === 'ingreso' ? '+' : ''}${formatear(mov.importeCents)}</span>
       <span class="s">${esc(mov.localDate)} · ${esc(ETIQUETAS[mov.bucket] ?? (mov.tipo === 'ingreso' ? 'repartido' : '—'))}${
         mov.nota ? ` · ${esc(mov.nota.slice(0, 40))}` : ''
-      }</span>
+      }${mov.origen === 'nubank' ? ' · <span class="marca-banco">Nubank</span>' : ''}</span>
     </${etiqueta}>`;
 }
 
@@ -212,3 +212,58 @@ export function avisoSobrante(estado) {
 }
 
 export { formatear, ETIQUETAS, ORDEN };
+
+/**
+ * Avisos de la importación bancaria. Solo aparecen cuando hay algo que hacer:
+ * movimientos que esperan tu decisión, una reposición de Caixinha o una
+ * conexión que necesita atención.
+ */
+export function avisosBanco(banco) {
+  if (!banco) return '';
+  const partes = [];
+  const c = banco.conexion;
+
+  if (c?.estado === 'REQUIERE_AUTORIZACION') {
+    partes.push(`
+      <div class="aviso rojo">
+        <strong>Nubank necesita una nueva autorización.</strong>
+        Renuévala en meu.pluggy.ai; hasta entonces no llegan movimientos nuevos.
+        <div class="acciones"><button class="principal" data-accion="ver-ajustes">Ver estado</button></div>
+      </div>`);
+  } else if (banco.ultimoError && banco.emparejado) {
+    partes.push(`
+      <div class="aviso rojo">
+        <strong>No se pudo sincronizar con Nubank.</strong>
+        ${esc(TEXTO_ERROR[banco.ultimoError.codigo] ?? 'Se reintentará solo.')}
+        <div class="acciones"><button class="principal" data-accion="banco-sincronizar">Reintentar</button></div>
+      </div>`);
+  }
+
+  if (banco.pendientes > 0) {
+    const n = banco.pendientes;
+    partes.push(`
+      <div class="aviso ambar">
+        <strong>${n === 1 ? 'Un movimiento de Nubank necesita' : `${n} movimientos de Nubank necesitan`} que lo${n === 1 ? '' : 's'} clasifiques.</strong>
+        Ninguna regla ${n === 1 ? 'lo' : 'los'} reconoce con seguridad, así que no se ha${n === 1 ? '' : 'n'} contado todavía.
+        <div class="acciones"><button class="principal" data-accion="banco-pendiente">Clasificar</button></div>
+      </div>`);
+  }
+
+  if (banco.reposicion) {
+    partes.push(`
+      <div class="aviso ambar">
+        <strong>${esc(banco.reposicion.texto)}</strong>
+        Lo próximo que guardes en la Caixinha lo irá reponiendo primero.
+      </div>`);
+  }
+
+  return partes.join('');
+}
+
+export const TEXTO_ERROR = {
+  SIN_RED: 'Sin conexión a internet. Se reintentará al volver la red.',
+  NO_AUTORIZADO: 'La pasarela no reconoce este iPhone. Vuelve a emparejarlo en Ajustes.',
+  SIN_PASARELA: 'Falta emparejar la pasarela en Ajustes.',
+  SOBRE_CAMBIADO: 'Un movimiento llegó alterado y se ha descartado por seguridad.',
+};
+

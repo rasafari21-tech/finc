@@ -6,7 +6,7 @@
  * es la fuente de verdad y el dominio nunca sale del dispositivo.
  */
 
-const VERSION = 'v12';
+const VERSION = 'v14';
 const SHELL = `shell-${VERSION}`;
 const ASSETS = `assets-${VERSION}`;
 
@@ -14,9 +14,11 @@ const PRECARGA = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './estilos/app.css?v=9',
-  './src/app/main.js?v=8',
+  './estilos/app.css?v=10',
+  './src/app/main.js?v=10',
   './src/app/comandos.js',
+  './src/app/banco.js',
+  './src/app/pasarela.js',
   './src/app/estado.js',
   './src/app/reloj.js',
   './src/datos/esquema.js',
@@ -24,6 +26,7 @@ const PRECARGA = [
   './src/datos/motor-memoria.js',
   './src/datos/boveda.js',
   './src/datos/repo.js',
+  './src/datos/cifrado-banco.js',
   './src/dominio/dinero.js',
   './src/dominio/buckets.js',
   './src/dominio/reparto.js',
@@ -39,6 +42,11 @@ const PRECARGA = [
   './src/dominio/informales.js',
   './src/dominio/destinos.js',
   './src/dominio/sobrante.js',
+  './src/dominio/banco/clasificar.js',
+  './src/dominio/banco/propios.js',
+  './src/dominio/banco/reglas-banco.js',
+  './src/dominio/banco/cnae.js',
+  './src/dominio/banco/reposiciones.js',
   './src/ui/componentes.js',
   './src/ui/hojas.js',
   './iconos/icono-180.png?v=2',
@@ -136,33 +144,80 @@ self.addEventListener('fetch', (evento) => {
 });
 
 /**
- * Web Push: el servidor manda un identificador de plantilla, nunca cifras.
- * Los importes los rellena este handler leyendo IndexedDB EN el dispositivo.
+ * Web Push (D12): el push llega VACÍO. Este handler pregunta a tu pasarela qué
+ * pasó (con el token del iPhone, leído de IndexedDB) y escribe el aviso. Así
+ * ningún dato tuyo pasa por el servicio de push de Apple.
  */
+function leerAjusteBanco() {
+  return new Promise((resolver) => {
+    let peticion;
+    try {
+      peticion = indexedDB.open('finc');
+    } catch {
+      resolver(null);
+      return;
+    }
+    peticion.onerror = () => resolver(null);
+    peticion.onsuccess = () => {
+      const bd = peticion.result;
+      try {
+        const get = bd.transaction('settings').objectStore('settings').get('banco');
+        get.onsuccess = () => resolver(get.result ?? null);
+        get.onerror = () => resolver(null);
+      } catch {
+        resolver(null);
+      }
+    };
+  });
+}
+
+function textoDeAviso(a) {
+  const n = (x, uno, varios) => `${x} ${x === 1 ? uno : varios}`;
+  switch (a?.tipo) {
+    case 'POR_CLASIFICAR':
+      return a.porDecidir
+        ? ['Nubank', `${n(a.nuevos, 'movimiento nuevo', 'movimientos nuevos')} · ${n(a.porDecidir, 'necesita', 'necesitan')} tu clasificación.`, 'pendientes']
+        : ['Nubank', `${n(a.nuevos, 'movimiento nuevo', 'movimientos nuevos')}. Ábrelo para revisar.`, 'pendientes'];
+    case 'REAUTORIZAR':
+      return ['Nubank necesita autorización', 'La autorización caducó. Renuévala en meu.pluggy.ai para seguir importando.', 'ajustes'];
+    case 'CADUCA_1':
+    case 'CADUCA_7':
+    case 'CADUCA_30':
+      return ['Autorización de Nubank', `Caduca en ${n(a.dias, 'día', 'días')}. Renuévala en meu.pluggy.ai.`, 'ajustes'];
+    case 'FALLA':
+      return ['Nubank no se sincroniza', 'Hace más de un día que no llegan datos. Mira el estado en Ajustes.', 'ajustes'];
+    case 'RESUMEN_DIARIO':
+      return ['Resumen de Nubank', `Ayer: ${n(a.nuevos, 'movimiento', 'movimientos')}${a.porDecidir ? `, ${a.porDecidir} por clasificar` : ''}.`, a.porDecidir ? 'pendientes' : ''];
+    case 'RESUMEN_SEMANAL':
+      return ['Tu semana con Nubank', `${n(a.nuevos, 'movimiento', 'movimientos')}${a.porDecidir ? `, ${a.porDecidir} por clasificar` : ''}.`, a.porDecidir ? 'pendientes' : ''];
+    case 'PRUEBA':
+      return ['finc', 'Los avisos de Nubank funcionan.', ''];
+    default:
+      return ['finc', 'Tienes algo pendiente.', ''];
+  }
+}
+
 self.addEventListener('push', (evento) => {
   evento.waitUntil(
     (async () => {
-      let plantilla = 'GENERICO';
+      let aviso = null;
       try {
-        plantilla = evento.data?.json()?.plantilla ?? 'GENERICO';
+        const ajuste = await leerAjusteBanco();
+        const p = ajuste?.pasarela;
+        if (p?.url && p?.token) {
+          const r = await fetch(`${p.url}/estado`, { headers: { Authorization: `Bearer ${p.token}` } });
+          if (r.ok) aviso = (await r.json()).ultimoAviso ?? null;
+        }
       } catch {
-        /* cuerpo no valido: se usa la plantilla generica */
+        /* sin red o sin datos: aviso genérico */
       }
-
-      const textos = {
-        ANCLAR_SALDO: ['Nuevo ciclo abierto', 'Ancla tu saldo con el extracto del banco.'],
-        CIERRE_LISTO: ['Tu informe está listo', 'Mira cómo cerró el mes.'],
-        SUBFINANCIADO: ['Revisión de fondo', 'Tu 50 % de Esenciales no alcanza.'],
-        GENERICO: ['finc', 'Tienes algo pendiente.'],
-      };
-      const [titulo, cuerpo] = textos[plantilla] ?? textos.GENERICO;
-
+      const [titulo, cuerpo, abrir] = textoDeAviso(aviso);
       await self.registration.showNotification(titulo, {
         body: cuerpo,
         icon: './iconos/icono-180.png?v=2',
         badge: './iconos/icono-180.png?v=2',
-        tag: plantilla,
-        data: { plantilla },
+        tag: aviso?.tipo ?? 'finc',
+        data: { abrir },
       });
     })(),
   );
@@ -170,11 +225,16 @@ self.addEventListener('push', (evento) => {
 
 self.addEventListener('notificationclick', (evento) => {
   evento.notification.close();
+  const abrir = evento.notification.data?.abrir;
+  const destino = abrir === 'pendientes' ? './?abrir=pendientes' : './';
   evento.waitUntil(
     (async () => {
       const clientes = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      if (clientes.length) return clientes[0].focus();
-      return self.clients.openWindow('./');
+      if (clientes.length) {
+        if (abrir === 'pendientes') await clientes[0].navigate(destino).catch(() => null);
+        return clientes[0].focus();
+      }
+      return self.clients.openWindow(destino);
     })(),
   );
 });

@@ -126,6 +126,11 @@ export function crearComandos(repo, reloj) {
       totalPactadoCents: cmd.totalPactadoCents ?? null,
       claseIngreso: cmd.claseIngreso ?? null,
       origen: cmd.origen ?? 'manual',
+      // Importación bancaria (docs/banco): de qué movimiento del banco viene,
+      // su fecha real si se anotó en otro mes (D8) y si el usuario lo corrigió.
+      externalRef: cmd.externalRef ?? null,
+      fechaReal: cmd.fechaReal ?? null,
+      editadoManual: Boolean(cmd.editadoManual),
     };
   }
 
@@ -458,7 +463,7 @@ export function crearComandos(repo, reloj) {
      * exactamente lo que ya hacia deshacer. En un mes cerrado no se toca nada:
      * el archivo es inmutable y ahi si manda R-18.
      */
-    async anularMovimiento(id) {
+    async anularMovimiento(id, { porEdicion = false } = {}) {
       const encontrado = await comandos.movimiento(id);
       if (!encontrado) return { ok: false, codigo: 'NO_ENCONTRADO' };
       if (!encontrado.editable) return { ok: false, codigo: 'MES_CERRADO', periodId: encontrado.periodId };
@@ -478,6 +483,21 @@ export function crearComandos(repo, reloj) {
         periodId,
         detalle: { id: mov.id, importeCents: mov.importeCents, bucket: mov.bucket },
       });
+
+      // Anulado por el usuario: el movimiento del banco no se vuelve a importar.
+      if (mov.externalRef && !porEdicion) {
+        const reg = await repo.bancoRegistro(mov.externalRef);
+        if (reg) {
+          await repo.guardarBanco({
+            ...reg,
+            estado: 'descartado',
+            movementId: null,
+            decididoPor: 'usuario',
+            historial: [...(reg.historial ?? []), { ts: reloj.ahora(), de: reg.estado, a: 'descartado', motivo: 'ANULADO_POR_USUARIO' }],
+          });
+        }
+      }
+
       const periodo = await comandos.recalcularPeriodo(periodId);
       return { ok: true, periodo };
     },
@@ -496,7 +516,7 @@ export function crearComandos(repo, reloj) {
       if (!encontrado.editable) return { ok: false, codigo: 'MES_CERRADO', periodId: encontrado.periodId };
 
       const original = encontrado.movimiento;
-      const anulado = await comandos.anularMovimiento(id);
+      const anulado = await comandos.anularMovimiento(id, { porEdicion: true });
       if (!anulado.ok) return anulado;
 
       const rehacer = {
@@ -517,6 +537,12 @@ export function crearComandos(repo, reloj) {
         aceptaForzado: true,
         confirmado: cambios.confirmado ?? false,
         justificacion: original.justificacion,
+        // La corrección manual manda sobre lo importado: se conserva el enlace
+        // con el banco y se marca, para que una sincronización no la pise.
+        origen: original.origen,
+        externalRef: original.externalRef ?? null,
+        fechaReal: original.fechaReal ?? null,
+        editadoManual: Boolean(original.externalRef) || Boolean(original.editadoManual),
       };
 
       const r = original.tipo === 'ingreso'
@@ -535,6 +561,19 @@ export function crearComandos(repo, reloj) {
         periodId: encontrado.periodId,
         detalle: { de: original.importeCents, a: rehacer.importeCents, idOriginal: id },
       });
+
+      if (original.externalRef) {
+        const reg = await repo.bancoRegistro(original.externalRef);
+        if (reg) {
+          await repo.guardarBanco({
+            ...reg,
+            movementId: r.movimiento.id,
+            editadoManual: true,
+            decididoPor: 'usuario',
+            historial: [...(reg.historial ?? []), { ts: reloj.ahora(), de: reg.estado, a: reg.estado, motivo: 'EDITADO_POR_USUARIO' }],
+          });
+        }
+      }
       return { ok: true, movimiento: r.movimiento };
     },
 
@@ -632,6 +671,12 @@ export function crearComandos(repo, reloj) {
 
       await repo.vaciar();
       await repo.importar(datos);
+
+      // La clave privada del iPhone no es exportable: en una copia llega vacía.
+      // Tras restaurar hay que volver a emparejar con la pasarela.
+      await repo.borrarDispositivoBanco();
+      const banco = await repo.estadoBanco();
+      if (banco.pasarela) await repo.guardarEstadoBanco({ pasarela: { ...banco.pasarela, token: null }, cursor: 0 });
 
       // Los totales se rehacen desde los movimientos: si la copia venia de una
       // version anterior, el recalculo la deja coherente con el motor de hoy.

@@ -76,6 +76,11 @@ export function crearMotorIDB() {
             crear('sobrantes');
           }
 
+          // v3 · bandeja de movimientos bancarios. Aditiva.
+          if (desde < 3) {
+            crear('banco');
+          }
+
           // Las versiones futuras añaden sus bloques aqui, sin tocar los previos.
         };
 

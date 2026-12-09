@@ -117,7 +117,114 @@ export const OPERADORES = {
     const d = diaDeFecha(mov.localDate ?? '0000-00-00');
     return d >= args[0] && d <= args[1];
   },
+
+  // --- movimientos bancarios importados (dominio/banco) --------------------
+  // Leen el contrato neutro MovimientoBancario (docs/banco/DISEÑO.md §2). Sobre
+  // un movimiento manual de FINC devuelven false: no tienen esos campos.
+
+  /** La descripción del banco contiene alguno de los textos (sin tildes ni mayúsculas). */
+  descripcionContiene: (args, mov) => {
+    const d = normalizarTexto(mov.descripcion);
+    return d !== '' && args.some((t) => d.includes(normalizarTexto(t)));
+  },
+
+  sentidoEs: (args, mov) => args.includes(mov.sentido),
+  metodoEs: (args, mov) => args.includes(mov.metodo),
+  tipoCuentaEs: (args, mov) => args.includes(mov.tipoCuenta),
+  operacionEs: (args, mov) => args.includes(mov.operacion),
+
+  /** Categoría que puso el proveedor. Solo para reconocer operaciones, nunca para decidir techo. */
+  categoriaProveedorEn: (args, mov) => args.includes(mov.categoriaProveedor),
+
+  /** El documento (CPF/CNPJ) de la otra parte está en la lista. Compara solo dígitos. */
+  documentoContraparteEn: (args, mov) => {
+    const d = soloDigitos(mov.contraparte?.documento);
+    return d !== '' && args.some((x) => soloDigitos(x) === d);
+  },
+
+  /**
+   * El propio banco muestra el mismo documento a los dos lados: el dinero va
+   * de una cuenta tuya a otra tuya. Es un dato del movimiento, no una inferencia.
+   */
+  mismaPersona: (_args, mov) => {
+    const a = soloDigitos(mov.titular?.documento);
+    return a !== '' && a === soloDigitos(mov.contraparte?.documento);
+  },
+
+  /**
+   * El CNAE del comercio (actividad registrada en la Receita Federal) empieza
+   * por alguno de estos prefijos. Es un registro oficial, no una inferencia.
+   */
+  cnaeEmpiezaPor: (args, mov) => {
+    const c = soloDigitos(mov.comercio?.cnae);
+    return c !== '' && args.some((p) => c.startsWith(soloDigitos(p)));
+  },
+
+  /**
+   * La cuenta de la otra parte es una de estas:
+   * [{ banco, agencia?, cuenta? , titular? }]. Banco obligatorio, y además
+   * número de cuenta o nombre del titular.
+   */
+  cuentaContraparteEn: (args, mov) => args.some((c) => mismaCuenta(c, mov.contraparte)),
+
+  /** El banco (ISPB) de la otra parte está en la lista. */
+  bancoContraparteEn: (args, mov) => {
+    const b = soloDigitos(mov.contraparte?.banco);
+    return b !== '' && args.some((x) => soloDigitos(x) === b);
+  },
+
+  /** El comercio tiene uno de estos CNPJ. */
+  comercioCnpjEn: (args, mov) => {
+    const c = soloDigitos(mov.comercio?.cnpj ?? (mov.contraparte?.tipoDocumento === 'CNPJ' ? mov.contraparte?.documento : null));
+    return c !== '' && args.some((x) => soloDigitos(x) === c);
+  },
+
+  /** Importe en céntimos dentro de [min, max]; null deja el extremo abierto. */
+  importeEntre: (args, mov) => {
+    const [min, max] = args;
+    const v = mov.importeCents;
+    if (!Number.isFinite(v)) return false;
+    return (min == null || v >= min) && (max == null || v <= max);
+  },
 };
+
+/** Minúsculas, sin tildes ni espacios repetidos. */
+export function normalizarTexto(texto) {
+  return String(texto ?? '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function soloDigitos(valor) {
+  return String(valor ?? '').replace(/\D/g, '');
+}
+
+/**
+ * Misma cuenta: el banco coincide y, además, el número de cuenta (si la regla
+ * lo trae) o el nombre del titular (si la regla lo trae). La agencia solo se
+ * compara si las dos partes la tienen.
+ */
+function mismaCuenta(a, b) {
+  if (!a || !b) return false;
+  const [ba, bb] = [soloDigitos(a.banco), soloDigitos(b.banco)];
+  if (!ba || !bb || ba !== bb) return false;
+
+  const ca = soloDigitos(a.cuenta).replace(/^0+/, '');
+  const ta = normalizarTexto(a.titular);
+  if (!ca && !ta) return false;
+
+  if (ca) {
+    const cb = soloDigitos(b.cuenta).replace(/^0+/, '');
+    if (!cb || ca !== cb) return false;
+    const [aa, ab] = [soloDigitos(a.agencia).replace(/^0+/, ''), soloDigitos(b.agencia).replace(/^0+/, '')];
+    if (aa && ab && aa !== ab) return false;
+  }
+  if (ta && ta !== normalizarTexto(b.nombre)) return false;
+  return true;
+}
 
 /**
  * Evalua un nodo del AST.
@@ -169,6 +276,30 @@ export function explicar(nodo, mov, ctx = {}) {
       return ['el mes ya está cerrado'];
     case 'conteoRecienteAlMenos':
       return [`es el ${a[2]}.º movimiento a ${a[0]} en ${a[1]} h`];
+    case 'descripcionContiene':
+      return [`la descripción del banco contiene «${a.find((t) => normalizarTexto(mov.descripcion).includes(normalizarTexto(t)))}»`];
+    case 'sentidoEs':
+      return [mov.sentido === 'credito' ? 'es una entrada de dinero' : 'es una salida de dinero'];
+    case 'metodoEs':
+      return [`el método es ${mov.metodo}`];
+    case 'tipoCuentaEs':
+      return [mov.tipoCuenta === 'tarjeta' ? 'es de la tarjeta de crédito' : 'es de la cuenta corriente'];
+    case 'categoriaProveedorEn':
+      return [`el banco lo clasifica como «${mov.categoriaProveedor}»`];
+    case 'documentoContraparteEn':
+      return ['el documento de la otra parte está en tu lista'];
+    case 'mismaPersona':
+      return ['el banco muestra tu mismo documento a los dos lados'];
+    case 'cuentaContraparteEn':
+      return ['la cuenta de destino u origen está en tu lista'];
+    case 'bancoContraparteEn':
+      return ['el banco de la otra parte está en tu lista'];
+    case 'comercioCnpjEn':
+      return ['el CNPJ del comercio está en la regla'];
+    case 'cnaeEmpiezaPor':
+      return [`la actividad oficial del comercio (CNAE ${mov.comercio?.cnae}) corresponde a esta categoría`];
+    case 'importeEntre':
+      return ['el importe está en el rango de la regla'];
     default:
       return [];
   }

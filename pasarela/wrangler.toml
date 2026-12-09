@@ -1,0 +1,25 @@
+# Pasarela FINC en Cloudflare Workers (plan gratuito).
+#
+# Secretos (nunca aquí): se cargan con `npx wrangler secret put <NOMBRE>`
+#   PLUGGY_CLIENT_ID, PLUGGY_CLIENT_SECRET, PLUGGY_ITEM_ID, CODIGO_EMPAREJAR
+#
+# Pasos de despliegue en pasarela/LEEME.md.
+
+name = "finc-pasarela"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Cada hora: lee solo la fecha del último refresco de Meu Pluggy e importa si
+# cambió (decisión D2). Leer el item no fuerza ninguna consulta al banco.
+[triggers]
+crons = ["0 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "finc-banco"
+# Lo devuelve `npx wrangler d1 create finc-banco`.
+database_id = "REEMPLAZAR_CON_EL_ID_DE_D1"
+
+[vars]
+# Origen de la PWA: el único que puede llamar a la pasarela desde el navegador.
+ORIGEN_PWA = "https://rasafari21-tech.github.io"

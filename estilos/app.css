@@ -459,3 +459,6 @@ button.fila.tocable .t::after { content: ' ›'; color: var(--tinta-3); }
 .punto { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--tinta-3); }
 .punto.lleno { background: var(--acento); border-color: var(--acento); }
 .bloqueo .teclado { width: 100%; max-width: 280px; }
+
+/* Importación bancaria: marca discreta en el historial. */
+.marca-banco { color: var(--acento); font-weight: 600; }
