@@ -176,3 +176,16 @@ test('reemparejar: se reimporta todo sin duplicar en el libro', async () => {
   await pasarela.sincronizar();
   assert.deepEqual((await comandos.periodoActual()).totales, antes);
 });
+
+test('la dirección de la pasarela se limpia al pegarla', async () => {
+  const { normalizarUrl } = await import('../src/app/pasarela.js');
+  const bien = 'https://finc-pasarela.ejemplo.workers.dev';
+  assert.equal(normalizarUrl(bien), bien);
+  assert.equal(normalizarUrl(`${bien}/`), bien);
+  assert.equal(normalizarUrl(` ${bien}/estado \n`), bien);
+  assert.equal(normalizarUrl('finc-pasarela.ejemplo.workers.dev'), bien);
+  assert.equal(normalizarUrl('http://finc-pasarela.ejemplo.workers.dev'), null);
+  assert.equal(normalizarUrl('claude/finc-nubank-integration-hpgcza'), null);
+  assert.equal(normalizarUrl(''), null);
+  assert.equal(normalizarUrl('http://localhost:8787'), 'http://localhost:8787');
+});

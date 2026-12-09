@@ -6,7 +6,7 @@
  * es la fuente de verdad y el dominio nunca sale del dispositivo.
  */
 
-const VERSION = 'v14';
+const VERSION = 'v15';
 const SHELL = `shell-${VERSION}`;
 const ASSETS = `assets-${VERSION}`;
 
@@ -15,7 +15,7 @@ const PRECARGA = [
   './index.html',
   './manifest.webmanifest',
   './estilos/app.css?v=10',
-  './src/app/main.js?v=10',
+  './src/app/main.js?v=11',
   './src/app/comandos.js',
   './src/app/banco.js',
   './src/app/pasarela.js',

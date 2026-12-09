@@ -13,6 +13,27 @@ import { normalizarConfiguracion, configuracionPorDefecto } from '../dominio/ban
 const LIMITE_PAGINA = 200;
 const MAX_PAGINAS = 200;
 
+/**
+ * Deja la dirección de la pasarela en su origen: acepta que se pegue sin
+ * «https://», con espacios, con «/» final o con una ruta detrás. Solo https,
+ * salvo localhost para pruebas.
+ */
+export function normalizarUrl(texto) {
+  let t = String(texto ?? '').replace(/\s+/g, '');
+  if (!t) return null;
+  if (!/^[a-z]+:\/\//i.test(t)) t = `https://${t}`;
+  let u;
+  try {
+    u = new URL(t);
+  } catch {
+    return null;
+  }
+  const local = u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+  if (u.protocol !== 'https:' && !(local && u.protocol === 'http:')) return null;
+  if (!u.hostname.includes('.') && !local) return null;
+  return u.origin;
+}
+
 export class ErrorPasarela extends Error {
   constructor(codigo, http = null) {
     super(codigo);
@@ -64,10 +85,8 @@ export function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalT
      * @param {string} codigo  el CODIGO_EMPAREJAR que pusiste en Cloudflare
      */
     async emparejar(url, codigo) {
-      const limpia = String(url ?? '').trim().replace(/\/+$/, '');
-      if (!/^https:\/\/[^\s/]+/.test(limpia) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(limpia)) {
-        return { ok: false, codigo: 'URL_INVALIDA' };
-      }
+      const limpia = normalizarUrl(url);
+      if (!limpia) return { ok: false, codigo: 'URL_INVALIDA' };
       // La privada se crea NO exportable: ni FINC puede leerla en bruto.
       const par = await generarParDispositivo({ extraible: false });
       await repo.guardarEstadoBanco({ pasarela: { url: limpia, token: null } });
