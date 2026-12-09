@@ -1814,7 +1814,7 @@ function recordarBorrador(evento) {
 function restaurarBorradores() {
   for (const campo of CAMPOS_CON_BORRADOR) {
     if (borradores[campo] === undefined) continue;
-    const el = capaHojas.querySelector(`[data-campo="${campo}"]`);
+    const el = capaHojas.querySelector?.(`[data-campo="${campo}"]`);
     if (el && el.value !== borradores[campo]) el.value = borradores[campo];
   }
 }
@@ -1846,29 +1846,52 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-const VERSION_APP = 'v16';
+const VERSION_APP = 'v17';
 
 let registroSW = null;
+let recargaPendiente = false;
 
-function avisarVersionNueva() {
-  estado.set({ banda: { clase: '', texto: 'Hay una versión nueva de FINC.', accion: 'actualizar-app', boton: 'Actualizar ahora' } });
+/**
+ * ¿Se puede recargar sin destruir trabajo? No si hay un importe a medio
+ * teclear, una hoja abierta (alta, pendiente, ajustes…) o el foco en un campo.
+ */
+function momentoSeguro() {
+  const s = estado.get();
+  if (s.cargando || s.hoja || (s.captura?.digitos ?? '') !== '') return false;
+  const activo = typeof document !== 'undefined' ? document.activeElement : null;
+  return !(activo && /^(INPUT|TEXTAREA|SELECT)$/.test(activo.tagName));
+}
+
+/** Actualización automática: recarga en cuanto sea seguro. */
+function intentarRecarga() {
+  if (!recargaPendiente) return;
+  if (momentoSeguro()) {
+    recargaPendiente = false;
+    location.reload();
+  }
 }
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  const habiaControl = Boolean(navigator.serviceWorker.controller);
+  // El worker nuevo toma el control solo (skipWaiting en sw.js). Si ya había
+  // uno, es una versión nueva: se recarga ahora o en cuanto termines.
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!habiaControl) return;
+    recargaPendiente = true;
+    intentarRecarga();
+  });
+  estado.suscribir(() => intentarRecarga());
+
   navigator.serviceWorker.register('./sw.js').then((reg) => {
     registroSW = reg;
-    // Una versión que ya esperaba de una apertura anterior.
-    if (reg.waiting && navigator.serviceWorker.controller) avisarVersionNueva();
-    reg.addEventListener('updatefound', () => {
-      const nuevo = reg.installing;
-      nuevo?.addEventListener('statechange', () => {
-        if (nuevo.state === 'installed' && navigator.serviceWorker.controller) avisarVersionNueva();
-      });
-    });
-    // Al volver a primer plano, mirar si hay versión nueva.
+    // Versión que esperaba de antes de este cambio: se activa ya.
+    if (reg.waiting && navigator.serviceWorker.controller) reg.waiting.postMessage({ type: 'ACTIVAR_AHORA' });
+    const comprobar = () => reg.update().catch(() => null);
+    // Al volver a primer plano y cada 30 minutos con la app abierta.
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) reg.update().catch(() => null);
+      if (!document.hidden) comprobar();
     });
+    setInterval(comprobar, 30 * 60_000);
   }).catch(() => {
     /* sin service worker se sigue funcionando, solo sin precarga offline */
   });
