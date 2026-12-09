@@ -436,3 +436,67 @@ test('Ajustes: quitar Plan de hotel de Caixinha lo saca de las opciones del apor
   const [p] = await banco.pendientes();
   assert.deepEqual(p.opciones.map((o) => o.bucket), ['INVERSION', 'RESERVA']);
 });
+
+// =========================================================================
+// Lo que ya apuntaste a mano (no contar dos veces)
+// =========================================================================
+
+test('el banco trae algo que ya apuntaste a mano: pregunta y no cuenta dos veces', async () => {
+  const { banco, comandos, repo, importar } = await montar();
+  const manual = await comandos.registrarGasto({ bucket: 'ESENCIALES', categoryId: 'mercado', importeCents: u(50), ts: Date.parse('2026-12-04T10:00:00Z') });
+  const m = supermercado({ localDate: '2026-12-05' });
+  await importar(m);
+  const [p] = await banco.pendientes();
+  assert.equal(p.motivo, 'POSIBLE_MANUAL');
+  assert.deepEqual(p.candidatos, [manual.movimiento.id]);
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(50));
+
+  const r = await banco.resolver(m.idExterno, { accion: 'es-el-mismo', movementId: manual.movimiento.id });
+  assert.equal(r.ok, true);
+  assert.equal((await repo.bancoRegistro(m.idExterno)).estado, 'conciliado');
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(50));
+});
+
+test('«no, son distintos»: entra como un movimiento más y no vuelve a preguntar', async () => {
+  const { banco, comandos, importar } = await montar();
+  await comandos.registrarGasto({ bucket: 'ESENCIALES', categoryId: 'mercado', importeCents: u(50), ts: Date.parse('2026-12-04T10:00:00Z') });
+  const m = supermercado({ localDate: '2026-12-05' });
+  await importar(m);
+  await banco.resolver(m.idExterno, { accion: 'son-distintos' });
+  assert.equal((await banco.pendientes()).length, 0);
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(100));
+});
+
+test('importe distinto o fecha lejana: no pregunta', async () => {
+  const { banco, comandos, importar } = await montar();
+  await comandos.registrarGasto({ bucket: 'ESENCIALES', categoryId: 'mercado', importeCents: u(49), ts: Date.parse('2026-12-05T10:00:00Z') });
+  await comandos.registrarGasto({ bucket: 'ESENCIALES', categoryId: 'mercado', importeCents: u(50), ts: Date.parse('2026-12-01T10:00:00Z') });
+  await importar(supermercado({ localDate: '2026-12-05' }));
+  assert.equal((await banco.pendientes()).length, 0);
+});
+
+test('lo importado antes de esta comprobación se revisa una vez: si era lo manual, se quita la copia', async () => {
+  const { banco, comandos, repo, importar } = await montar();
+  const m = supermercado({ localDate: '2026-12-05' });
+  await importar(m); // entra sin nada manual
+  const reg = await repo.bancoRegistro(m.idExterno);
+  await repo.guardarBanco({ ...reg, revisadoManual: undefined }); // como si viniera de una versión anterior
+  const manual = await comandos.registrarGasto({ bucket: 'ESENCIALES', categoryId: 'mercado', importeCents: u(50), ts: Date.parse('2026-12-05T09:00:00Z') });
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(100));
+
+  await banco.procesar();
+  const [p] = await banco.pendientes();
+  assert.equal(p.motivo, 'DUPLICADO_DE_MANUAL');
+  await banco.resolver(m.idExterno, { accion: 'es-el-mismo', movementId: manual.movimiento.id });
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(50));
+
+  await banco.procesar(); // no vuelve a preguntar
+  assert.equal((await banco.pendientes()).length, 0);
+});
+
+test('Pix recibido que ya apuntaste como ingreso a mano: pregunta', async () => {
+  const { banco, comandos, importar } = await montar();
+  await comandos.registrarIngreso({ importeCents: u(100), ts: Date.parse('2026-12-05T10:00:00Z') });
+  await importar(pixRecibido({ importeCents: u(100), localDate: '2026-12-05' }));
+  assert.equal((await banco.pendientes())[0].motivo, 'POSIBLE_MANUAL');
+});

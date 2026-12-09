@@ -205,6 +205,19 @@ export function crearBanco(repo, comandos, reloj) {
     return movs.filter((m) => (m.origen ?? 'manual') === 'manual' && !m.externalRef && !enlazados.has(m.id));
   }
 
+  /**
+   * ¿Apuntaste a mano este mismo movimiento? Mismo tipo (gasto/ingreso), mismo
+   * importe y fecha a ±2 días, entre lo manual del mes abierto que aún no está
+   * enlazado con el banco. Nunca se decide solo: se pregunta.
+   */
+  async function candidatosManuales(mov, { excluir = [] } = {}) {
+    const tipo = mov.sentido === 'credito' ? 'ingreso' : 'gasto';
+    const dias = (a, b) => Math.abs(Date.parse(`${a}T12:00:00Z`) - Date.parse(`${b}T12:00:00Z`)) / 86_400_000;
+    return (await manualesLibres())
+      .filter((m) => m.tipo === tipo && m.importeCents === mov.importeCents && m.localDate && dias(m.localDate, mov.localDate) <= 2 && !excluir.includes(m.id))
+      .map((m) => ({ id: m.id, importeCents: m.importeCents, localDate: m.localDate, bucket: m.bucket ?? null, categoryId: m.categoryId ?? null, destinoId: m.destinoId ?? null, destinoTexto: m.destinoTexto ?? null, nota: m.nota ?? '' }));
+  }
+
   /** Posible duplicado: otro registro con la misma huella que ya entró al libro. */
   async function duplicadoDe(reg) {
     const todos = await repo.bancoTodos();
@@ -289,11 +302,21 @@ export function crearBanco(repo, comandos, reloj) {
 
       case 'gasto':
       case 'ingreso':
-      case 'reembolso':
+      case 'reembolso': {
+        if (!reg.ignorarManual) {
+          const cand = await candidatosManuales(mov, { excluir: reg.manualesDescartados ?? [] });
+          if (cand.length) return anotar(reg, 'pendiente', 'POSIBLE_MANUAL', { clasificacion: c, candidatos: cand.map((x) => x.id), candidatosInfo: cand });
+        }
         return registrarEnLibro(reg, c, {});
+      }
 
-      default:
+      default: {
+        if (!reg.ignorarManual) {
+          const cand = await candidatosManuales(mov, { excluir: reg.manualesDescartados ?? [] });
+          if (cand.length) return anotar(reg, 'pendiente', 'POSIBLE_MANUAL', { clasificacion: c, candidatos: cand.map((x) => x.id), candidatosInfo: cand });
+        }
         return anotar(reg, 'pendiente', c.motivo ?? 'SIN_REGLA', { clasificacion: c });
+      }
     }
   }
 
@@ -308,7 +331,35 @@ export function crearBanco(repo, comandos, reloj) {
       await repo.guardarBanco(hecho);
       resumen[hecho.estado] = (resumen[hecho.estado] ?? 0) + 1;
     }
+    const duplicados = await revisarImportadosContraManuales();
+    if (duplicados) resumen.duplicadoManual = duplicados;
     return resumen;
+  }
+
+  /**
+   * Revisión única de lo que ya entró al libro: si un importado coincide con
+   * algo que apuntaste a mano, se pregunta. Cubre lo importado antes de que
+   * existiera esta comprobación. Cada registro se revisa una sola vez.
+   */
+  async function revisarImportadosContraManuales() {
+    const abierto = await comandos.periodoActual();
+    let n = 0;
+    for (const reg of await repo.bancoPorEstado('contabilizado')) {
+      if (reg.revisadoManual || reg.decididoPor === 'usuario' || !reg.movementId) continue;
+      const libro = (await repo.movimientos({ periodId: abierto.id })).find((m) => m.id === reg.movementId);
+      if (!libro) {
+        await repo.guardarBanco({ ...reg, revisadoManual: true });
+        continue;
+      }
+      const cand = await candidatosManuales(reg.mov, { excluir: [reg.movementId, ...(reg.manualesDescartados ?? [])] });
+      if (cand.length) {
+        n += 1;
+        await repo.guardarBanco(anotar(reg, 'conflicto', 'DUPLICADO_DE_MANUAL', { candidatos: cand.map((x) => x.id), candidatosInfo: cand, revisadoManual: true }));
+      } else {
+        await repo.guardarBanco({ ...reg, revisadoManual: true });
+      }
+    }
+    return n;
   }
 
   // =======================================================================
@@ -358,7 +409,25 @@ export function crearBanco(repo, comandos, reloj) {
     const mov = reg.mov;
     let hecho;
 
-    if (d.accion === 'mantener') {
+    if (d.accion === 'es-el-mismo') {
+      // Es lo que apuntaste a mano: tu apunte se queda y el del banco se enlaza.
+      if (!d.movementId || !(reg.candidatos ?? []).includes(d.movementId)) return { ok: false, codigo: 'SIN_CANDIDATO' };
+      if (reg.estado === 'conflicto' && reg.movementId) {
+        const r = await comandos.anularMovimiento(reg.movementId, { porEdicion: true });
+        if (!r.ok) return r;
+      }
+      hecho = anotar({ ...reg, candidatosInfo: null }, 'conciliado', 'ES_EL_MANUAL', { movementId: d.movementId, decididoPor: 'usuario' });
+    } else if (d.accion === 'son-distintos') {
+      // No es lo manual: si ya estaba en el libro se queda; si no, se clasifica.
+      const descartados = [...(reg.manualesDescartados ?? []), ...(reg.candidatos ?? [])];
+      hecho = reg.estado === 'conflicto' && reg.movementId
+        ? anotar({ ...reg, manualesDescartados: descartados, candidatosInfo: null }, 'contabilizado', 'DISTINTO_DEL_MANUAL', { revisadoManual: true })
+        : anotar({ ...reg, manualesDescartados: descartados, ignorarManual: true, candidatosInfo: null }, 'nuevo', 'DISTINTO_DEL_MANUAL');
+      await repo.guardarBanco(hecho);
+      if (hecho.estado === 'nuevo') await procesar();
+      await repo.agregarEvento({ tipo: 'BANCO_DECIDIDO', detalle: { accion: d.accion } });
+      return { ok: true, registro: await repo.bancoRegistro(reg.idExterno), regla: null, aplicadaA: 0 };
+    } else if (d.accion === 'mantener') {
       // Conflicto: tu versión en FINC se queda como está.
       hecho = anotar(reg, reg.movementId ? 'contabilizado' : 'descartado', 'MANTENIDO_POR_USUARIO', { decididoPor: 'usuario' });
     } else if (d.accion === 'usar-banco') {

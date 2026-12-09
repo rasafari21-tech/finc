@@ -421,15 +421,6 @@ export function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco,
       )
       .join('')}
 
-    <h3>Las 18 reglas</h3>
-    <p style="font-size:12.5px">No se pueden desactivar. Si pudieras apagarlas, dejarían de servir justo el primer día difícil.</p>
-    <div class="lista">
-      ${REGLAS_NUCLEO.map(
-        (r) => `<div class="fila"><span class="t">${esc(r.mensaje)}</span><span class="v">${esc(r.id)}</span>
-          <span class="s">${esc(r.porque.slice(0, 90))}…</span></div>`,
-      ).join('')}
-    </div>
-
     <h3>Almacén</h3>
     <div class="lista">
       ${version ? `<div class="fila"><span class="t">Versión de la app</span><span class="v">${esc(version)}</span></div>` : ''}
@@ -911,6 +902,8 @@ export { envolver };
 
 const MOTIVOS = {
   SIN_REGLA: 'Ninguna regla lo reconoce con seguridad.',
+  POSIBLE_MANUAL: 'Se parece a algo que apuntaste a mano.',
+  DUPLICADO_DE_MANUAL: 'Ya entró desde el banco, pero se parece a algo que apuntaste a mano.',
   POSIBLE_DUPLICADO: 'Se parece mucho a otro que ya está en FINC.',
   ELEGIR_CAIXINHA: 'Nubank no dice a qué Caixinha fue.',
   VARIOS_CANDIDATOS: 'Hay varios aportes apuntados que encajan.',
@@ -989,7 +982,19 @@ export function hojaPendiente({ reg, paso, bucket, destino, recordar, veredicto,
 
   let cuerpo;
 
-  if (reg.estado === 'conflicto') {
+  if (reg.motivo === 'POSIBLE_MANUAL' || reg.motivo === 'DUPLICADO_DE_MANUAL') {
+    const descripcion = (m) => {
+      const donde = m.bucket ? `${ETIQUETAS[m.bucket] ?? m.bucket}${m.categoryId ? ` · ${CATEGORIAS[m.categoryId]?.nombre ?? ''}` : m.destinoTexto ? ` · ${m.destinoTexto}` : ''}` : 'Ingreso';
+      return `${formatear(m.importeCents)} · ${fechaCorta(m.localDate)} · ${donde}${m.nota ? ` · ${m.nota.slice(0, 30)}` : ''}`;
+    };
+    cuerpo = `
+      <p>¿Es el que apuntaste a mano?</p>
+      <div class="botones" style="margin-top:4px">
+        ${(reg.candidatosInfo ?? []).map((m) => `<button class="btn principal" data-accion="banco-decidir" data-tipo="es-el-mismo" data-id="${esc(m.id)}">Sí: ${esc(descripcion(m))}</button>`).join('')}
+        <button class="btn" data-accion="banco-decidir" data-tipo="son-distintos">No, son distintos</button>
+      </div>
+      <p style="font-size:12.5px">Si es el mismo, se queda tu apunte y no se cuenta dos veces.</p>`;
+  } else if (reg.estado === 'conflicto') {
     cuerpo = `
       <div class="botones" style="margin-top:4px">
         <button class="btn principal" data-accion="banco-decidir" data-tipo="mantener">Mantener lo mío</button>
