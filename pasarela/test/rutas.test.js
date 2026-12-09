@@ -134,8 +134,21 @@ test('emparejar: espacios al borde y forma Unicode no impiden coincidir', async 
   const par = await generarParDispositivo();
   const conEspacios = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: 'frase-de-emparejar-con-tilde-é-larga  ', clavePublica: par.publicaJwk } });
   assert.equal(conEspacios.status, 200);
-  const otraMayuscula = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: 'Frase-de-emparejar-con-tilde-é-larga', clavePublica: par.publicaJwk } });
-  assert.equal(otraMayuscula.status, 403);
+  const otraLetra = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: 'frase-de-emparejar-con-tilde-é-larg0', clavePublica: par.publicaJwk } });
+  assert.equal(otraLetra.status, 403);
+});
+
+test('emparejar: lo que el teclado del iPhone cambia solo no impide coincidir', async () => {
+  const { limpiarCodigo } = await import('../src/acceso.js');
+  const guardado = 'mi frase-de emparejar "finc" don\'t 2026';
+  for (const tecleado of [
+    'Mi frase—de emparejar “finc” don’t 2026',   // mayúscula inicial, guion largo, comillas curvas
+    'mi frase–de  emparejar "finc" don\'t 2026. ', // guion medio, doble espacio, punto final
+    'mifrase-deemparejar"finc"don\'t2026',          // sin espacios
+  ]) {
+    assert.equal(limpiarCodigo(tecleado), limpiarCodigo(guardado), tecleado);
+  }
+  assert.notEqual(limpiarCodigo('mi frase-de emparejar "finc" don\'t 2027'), limpiarCodigo(guardado));
 });
 
 test('código de un solo uso: vale 15 minutos tras el primer uso, después no; revocar no lo reactiva', async () => {
@@ -159,4 +172,11 @@ test('código de un solo uso: vale 15 minutos tras el primer uso, después no; r
   } finally {
     Date.now = real;
   }
+});
+
+test('emparejar: una frase con espacios de 24+ caracteres vale aunque sin espacios sea más corta', async () => {
+  const env = { ...entorno(), CODIGO_EMPAREJAR: 'mi casa es azul y roja ok' };
+  const par = await generarParDispositivo();
+  const r = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: 'Mi casa es azul y roja ok', clavePublica: par.publicaJwk } });
+  assert.equal(r.status, 200);
 });

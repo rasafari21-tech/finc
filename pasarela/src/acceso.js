@@ -24,14 +24,31 @@ export function nuevoToken() {
   return aB64u(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-/** Espacios al borde fuera y misma forma Unicode: lo que el teclado del iPhone no deja ver. */
+/**
+ * Forma comparable del código de emparejar: neutraliza lo que el teclado del
+ * iPhone cambia sin que se vea. Mayúsculas (la primera letra en mayúscula
+ * automática), cualquier espacio, guiones y comillas «tipográficos» y el punto
+ * que añade la doble pulsación de espacio. Letras, números y su orden siguen
+ * teniendo que coincidir; con 24+ caracteres y un solo uso sigue siendo seguro.
+ */
 export function limpiarCodigo(texto) {
-  return String(texto ?? '').normalize('NFC').trim();
+  return String(texto ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/[\u2018\u2019\u201a\u201b\u00b4`]/g, "'")
+    .replace(/[\u201c\u201d\u201e\u201f\u00ab\u00bb]/g, '"')
+    .replace(/\.\s/g, ' ')
+    .replace(/\s+/g, '')
+    .replace(/\.$/, '');
 }
 
 export async function codigoValido(recibido, esperado) {
+  // La longitud mínima se mide como lo guardaste (el despliegue ya la exige),
+  // no tras quitar espacios: una frase con palabras no debe quedar por debajo.
+  if (String(esperado ?? '').trim().length < LONGITUD_MINIMA_CODIGO) return false;
   const e = limpiarCodigo(esperado);
-  if (e.length < LONGITUD_MINIMA_CODIGO) return false;
+  if (!e) return false;
   return igualesSeguro(await sha256Hex(limpiarCodigo(recibido)), await sha256Hex(e));
 }
 
