@@ -44,7 +44,8 @@ export function crearAlmacen(db) {
 
     /** Revocar: sin dispositivo, sin movimientos, sin estado de conexión. */
     async vaciar() {
-      await db.batch([db.prepare('DELETE FROM movimientos'), db.prepare('DELETE FROM estado')]);
+      // Los códigos de emparejar ya usados se recuerdan: revocar no los reactiva.
+      await db.batch([db.prepare('DELETE FROM movimientos'), db.prepare("DELETE FROM estado WHERE clave <> 'codigosUsados'")]);
     },
 
     // --- estado genérico (VAPID, suscripciones, seguimiento de avisos) -------

@@ -357,7 +357,7 @@ export function hojaCategorias({ bucket, modo }) {
 }
 
 /** Ajustes. */
-export function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco, version }) {
+export function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco, version, urlPorDefecto }) {
   const p = ajustes.pesos;
   const n = ajustes.notificaciones ?? {};
   const ing = ajustes.ingresoNormal ?? {};
@@ -378,7 +378,7 @@ export function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco,
       <button class="btn principal" data-accion="guardar-ingreso-normal">Guardar ingreso normal</button>
     </div>
 
-    ${seccionNubank({ banco, config: configBanco, ajustes })}
+    ${seccionNubank({ banco, config: configBanco, ajustes, urlPorDefecto })}
 
     <h3>Reparto actual</h3>
     <div class="lista">
@@ -1079,14 +1079,14 @@ const ESTADO_CONEXION = {
 };
 
 /** Sección «Nubank» de Ajustes. */
-export function seccionNubank({ banco, config, ajustes }) {
+export function seccionNubank({ banco, config, ajustes, urlPorDefecto }) {
   if (!banco) return '';
   const c = banco.conexion ?? {};
 
   const emparejar = `
     <p style="font-size:13px">Conecta FINC con tu pasarela de Cloudflare para importar los movimientos de Nubank cada vez que Meu Pluggy los actualice. Tus datos llegan cifrados para este iPhone.</p>
     <div class="campo"><label for="pas-url">Dirección de la pasarela</label>
-      <input id="pas-url" type="url" data-campo="pasarelaUrl" placeholder="https://finc-pasarela.….workers.dev" autocomplete="off"></div>
+      <input id="pas-url" type="url" data-campo="pasarelaUrl" value="${esc(urlPorDefecto ?? '')}" placeholder="https://finc-pasarela.….workers.dev" autocomplete="off"></div>
     <div class="campo"><label for="pas-cod">Código de emparejar</label>
       <input id="pas-cod" type="password" data-campo="pasarelaCodigo" autocomplete="off"></div>
     <div class="botones" style="margin-top:0"><button class="btn principal" data-accion="banco-emparejar">Emparejar</button></div>`;

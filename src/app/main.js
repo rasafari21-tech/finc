@@ -14,7 +14,7 @@ import { crearBoveda, haySubtle } from '../datos/boveda.js';
 import { crearRepo } from '../datos/repo.js';
 import { crearComandos } from './comandos.js';
 import { crearBanco } from './banco.js';
-import { crearPasarela } from './pasarela.js';
+import { crearPasarela, PASARELA_POR_DEFECTO } from './pasarela.js';
 import { relojReal } from './reloj.js';
 import { crearEstado, capturaVacia } from './estado.js';
 
@@ -342,7 +342,7 @@ function renderHoja(s) {
     case 'categorias':
       return hojaCategorias({ bucket: s.captura.bucket, modo: s.captura.modo });
     case 'ajustes':
-      return hojaAjustes({ ajustes: s.ajustes, estadisticas: h.estadisticas, boveda, banco: s.banco, configBanco: s.configBanco, version: VERSION_APP });
+      return hojaAjustes({ ajustes: s.ajustes, estadisticas: h.estadisticas, boveda, banco: s.banco, configBanco: s.configBanco, version: VERSION_APP, urlPorDefecto: PASARELA_POR_DEFECTO });
     case 'pendiente':
       return hojaPendiente({ ...h, ajustes: s.ajustes, quedan: s.banco?.pendientes ?? 1 });
     case 'fondos':
@@ -981,7 +981,7 @@ const acciones = {
     }
     const r = await pasarela.emparejar(url, codigo);
     if (!r.ok) {
-      const textos = { URL_INVALIDA: 'Esa dirección no parece la de tu pasarela (…workers.dev).', CODIGO_INVALIDO: 'El código no coincide con el de la pasarela.', SIN_RED: 'Sin conexión con la pasarela.' };
+      const textos = { URL_INVALIDA: 'Esa dirección no parece la de tu pasarela (…workers.dev).', CODIGO_INVALIDO: 'El código no coincide con el de la pasarela.', CODIGO_YA_USADO: 'Ese código ya se usó. Para emparejar de nuevo hace falta uno nuevo.', SIN_RED: 'Sin conexión con la pasarela.' };
       brindar(textos[r.codigo] ?? `No se pudo emparejar (${r.codigo}).`);
       return;
     }
@@ -1320,7 +1320,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-export const VERSION_APP = 'v18';
+export const VERSION_APP = 'v19';
 
 let registroSW = null;
 let recargaPendiente = false;
