@@ -25,7 +25,7 @@ Nubank ─Open Finance→ Meu Pluggy ─API→ pasarela/ (Cloudflare Worker)    
                                        │   que conoce a Pluggy   ──────────────→ almacén `banco` (bandeja)
                                        ├ normaliza → MovimientoBancario            → dominio/banco: reglas
                                        ├ D1: id externo único, seq, versión        → reglas núcleo R-xx
-                                       ├ cron diario 07:00 BRT (+08:00, 10:00)     → comandos.registrar*
+                                       ├ cron horario: ¿cambió lastUpdatedAt?      → comandos.registrar*
                                        └ Web Push sin cifras
 ```
 
@@ -87,7 +87,7 @@ veces no cambia nada.
 | `POST /emparejar` | Registra la clave pública del dispositivo y devuelve el token de acceso. Solo con código de un solo uso. |
 | `POST /revocar` | Desconecta, vacía D1 y desempareja. |
 | `POST /push/suscribir` | Guarda la suscripción Web Push. |
-| cron | **07:00 America/Sao_Paulo** (`0 10 * * *` en UTC; Brasil no tiene horario de verano): sincronización diaria y resumen. Reintentos a las 08:00 y 10:00 solo si falló o si el item no se refrescó en las últimas 20 h. Renueva la apiKey en cada ejecución y comprueba la caducidad del consentimiento. |
+| cron (cada hora) | Lee solo el item (`lastUpdatedAt`, `status`). **Si cambió respecto a la última importación**, renueva la apiKey e importa las transacciones creadas o modificadas desde entonces. Si no cambió, no hace nada más. Comprueba también el estado y la caducidad del consentimiento. A las 07:00 America/Sao_Paulo (`0 10 * * *` UTC; Brasil no tiene horario de verano) envía el `RESUMEN_DIARIO`. |
 
 ### 3.3 Seguridad
 
@@ -215,7 +215,7 @@ futuras llegan por adelantado y el signo de los importes en cuentas de tarjeta.
 ## 7. Avisos
 
 Web Push sin carga cifrada: solo una plantilla y conteos, nunca cifras.
-Plantillas: `RESUMEN_DIARIO` (tras la sincronización de las 07:00), `RESUMEN_SEMANAL`, `INTEGRACION_FALLA`,
+Plantillas: `RESUMEN_DIARIO` (a las 07:00, con lo importado en las últimas 24 h), `RESUMEN_SEMANAL`, `INTEGRACION_FALLA`,
 `REAUTORIZAR` (30, 7 y 1 días antes de que caduque el consentimiento). El
 manejador `push` de `sw.js` ya existe. Requiere iOS 16.4+ y la app añadida a la
 pantalla de inicio.
@@ -239,7 +239,8 @@ pantalla de inicio.
 
 | Punto | Documentación | Real |
 |---|---|---|
-| Frecuencia de refresco de Meu Pluggy y hora del refresco (decide si las 07:00 bastan) | 24 h | — |
+| Frecuencia y hora del refresco de Meu Pluggy (latencia real = esto + ≤ 1 h) | 24 h | — |
+| Leer el item no gasta cuota de Open Finance | Sí (solo el PATCH fuerza consulta) | — |
 | Webhooks en uso personal | Dudoso | — |
 | `PENDING → POSTED` conserva id | Sí (update con `billId`) | — |
 | Contraparte de Pix (nombre / documento / clave) | Parcial | — |
