@@ -877,6 +877,29 @@ const acciones = {
     espera.postMessage({ type: 'ACTIVAR_AHORA' });
   },
 
+  /** «El banco manda»: rehace el mes abierto con lo que trae Nubank. */
+  async 'banco-reconstruir'() {
+    if (!confirm('Se quitan de este mes tus gastos e ingresos apuntados a mano y se rehace con lo que trae Nubank. Con el sueldo en partes, también el ingreso fijo del día 1. Se guarda una copia para deshacerlo. ¿Seguir?')) return;
+    estado.set({ banda: { clase: 'ambar', texto: 'Reconstruyendo el mes con Nubank…' } });
+    if (await pasarela.emparejada()) await pasarela.sincronizar();
+    const r = await banco.reconstruirMes();
+    estado.set({ banda: null });
+    await refrescar();
+    cerrarHoja();
+    brindar(`Mes rehecho con Nubank. ${r.pendientes ? `${r.pendientes} para clasificar.` : 'Nada pendiente.'}`);
+    if (r.pendientes) await abrirPendiente();
+  },
+
+  async 'banco-deshacer-reconstruccion'() {
+    if (!confirm('Vuelve todo exactamente a como estaba antes de reconstruir el mes. ¿Seguir?')) return;
+    const r = await banco.deshacerReconstruccion();
+    if (!r.ok) {
+      brindar('No hay copia que restaurar.');
+      return;
+    }
+    location.reload();
+  },
+
   /** Sueldo en partes (D14). */
   async 'alternar-ciclo'(_el, s) {
     const activo = !s.ajustes?.ciclo?.activo;
@@ -1332,7 +1355,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-export const VERSION_APP = 'v23';
+export const VERSION_APP = 'v24';
 
 let registroSW = null;
 let recargaPendiente = false;

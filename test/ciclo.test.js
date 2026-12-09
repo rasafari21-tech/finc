@@ -187,3 +187,76 @@ test('la meta sigue al ingreso mensual aunque se cambie después de activar el c
   assert.equal(r.deMeta.RESERVA, u(150));
   assert.equal(r.deMeta.INVERSION, u(50));
 });
+
+// =========================================================================
+// Reconstruir el mes con Nubank («el banco manda»)
+// =========================================================================
+
+const gastoSuper = (reales, fecha) => {
+  n += 1;
+  return {
+    idExterno: `pluggy:g${n}`, proveedor: 'pluggy', cuentaId: 'acc', tipoCuenta: 'corriente', sentido: 'debito',
+    importeCents: u(reales), fechaISO: `${fecha}T15:00:00.000Z`, localDate: fecha, estado: 'confirmado',
+    descripcion: 'Super', metodo: 'pix', operacion: 'PIX', contraparte: null, titular: null,
+    comercio: { nombre: 'Super Ficticio', cnpj: '22.222.222/0001-22', cnae: '4711302', categoria: null },
+    tarjeta: null, categoriaProveedor: null, huella: `g${n}`.padEnd(64, '0'), eliminado: false,
+  };
+};
+
+async function mesComoElTuyo() {
+  // Diciembre con los 900 fijos y apuntes manuales que no cuadran con el banco.
+  const ctx = await montar('2026-12-02T12:00:00Z', { ciclo: false });
+  const { reloj, comandos, banco } = ctx;
+  await comandos.registrarGasto({ bucket: 'ESENCIALES', categoryId: 'mercado', importeCents: u(40), ts: Date.parse('2026-12-03T10:00:00Z') });
+  await comandos.registrarGasto({ bucket: 'ESENCIALES', categoryId: 'transporte', importeCents: u(15), ts: Date.parse('2026-12-04T10:00:00Z') });
+  await comandos.registrarIngreso({ importeCents: u(80), ts: Date.parse('2026-12-05T10:00:00Z') });
+  await comandos.configurarCiclo({ activo: true });
+  await banco.config.fijarAdelanto([ISPB_CAIXA]);
+  reloj.fijar('2026-12-09T20:00:00Z');
+  const delBanco = [desdeCaixa(200, '2026-11-28'), gastoSuper(30, '2026-11-29'), gastoSuper(35, '2026-12-03'), deCliente(300, '2026-12-05'), deCliente(400, '2026-12-07')];
+  await banco.recibir(delBanco.map((m, i) => ({ seq: i + 1, idExterno: m.idExterno, eliminado: false, mov: m })));
+  await banco.procesar(); // lo de noviembre queda como historial; lo de diciembre se cruza con lo manual
+  return { ...ctx, delBanco };
+}
+
+test('reconstruir: quita lo manual y el fijo, empieza con el adelanto y rehace todo con el banco', async () => {
+  const { comandos, banco, repo } = await mesComoElTuyo();
+  const r = await banco.reconstruirMes();
+  assert.equal(r.ok, true);
+  assert.equal(r.inicio, '2026-11-28');
+
+  const dic = await comandos.periodoActual();
+  assert.equal(dic.inicio, '2026-11-28');
+  const libro = await repo.movimientos({ periodId: dic.id });
+  assert.ok(libro.every((m) => m.origen === 'nubank'), 'solo queda lo del banco');
+  // ingresos: 200 + 300 + 400 = 900 → meta exacta en orden
+  assert.equal(dic.ingresoTotal, u(900));
+  assert.deepEqual(dic.techos, { ESENCIALES: u(450), INVERSION: u(225), RESERVA: u(135), RECOMPENSAS: u(90) });
+  // gastos del banco: 30 (29/11) + 35 (3/12) en Esenciales
+  assert.equal(dic.totales.ESENCIALES, u(65));
+  assert.ok(await banco.hayCopiaReconstruccion());
+});
+
+test('deshacer la reconstrucción deja todo exactamente como estaba', async () => {
+  const { comandos, banco } = await mesComoElTuyo();
+  const antes = await comandos.periodoActual();
+  await banco.reconstruirMes();
+  const r = await banco.deshacerReconstruccion();
+  assert.equal(r.ok, true);
+  const despues = await comandos.periodoActual();
+  assert.deepEqual(despues.techos, antes.techos);
+  assert.deepEqual(despues.totales, antes.totales);
+  assert.equal(despues.ingresoTotal, antes.ingresoTotal);
+});
+
+test('reconstruir conserva tus decisiones de «no contarlo» y «entre mis cuentas»', async () => {
+  const { banco, repo, delBanco } = await mesComoElTuyo();
+  const otro = deCliente(55, '2026-12-08');
+  await banco.recibir([{ seq: 50, idExterno: otro.idExterno, eliminado: false, mov: otro }]);
+  await banco.procesar();
+  // lo marcas como entre tus cuentas
+  await repo.guardarBanco({ ...(await repo.bancoRegistro(otro.idExterno)), estado: 'interno', decididoPor: 'usuario' });
+  await banco.reconstruirMes();
+  assert.equal((await repo.bancoRegistro(otro.idExterno)).estado, 'interno');
+  assert.ok(delBanco.length);
+});

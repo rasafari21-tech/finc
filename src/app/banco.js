@@ -15,8 +15,9 @@
 import { crearClasificador } from '../dominio/banco/clasificar.js';
 import { registrarRescate, resolverAporte, recordatorio, totalPendiente } from '../dominio/banco/reposiciones.js';
 import { normalizarConfiguracion, configuracionPorDefecto } from '../dominio/banco/propios.js';
-import { normalizarTexto } from '../dominio/predicados.js';
-import { periodoDeFecha } from '../dominio/periodo.js';
+import { normalizarTexto, soloDigitos } from '../dominio/predicados.js';
+import { periodoDeFecha, anteriorPeriodo, diaDeFecha } from '../dominio/periodo.js';
+import { DIA_ADELANTO_POR_DEFECTO } from '../dominio/ciclo.js';
 import { formatear } from '../dominio/dinero.js';
 import { destinosDe } from '../dominio/destinos.js';
 import { POR_ID as CATEGORIAS } from '../dominio/categorias.js';
@@ -555,6 +556,7 @@ export function crearBanco(repo, comandos, reloj) {
       deudaCents: totalPendiente(e.deudas),
       importarDesde: e.importarDesde ?? null,
       avisos: e.avisos ?? null,
+      copiaReconstruccion: await hayCopiaReconstruccion(),
     };
   }
 
@@ -602,5 +604,100 @@ export function crearBanco(repo, comandos, reloj) {
     },
   };
 
-  return { recibir, procesar, pendientes, resolver, resumen, estado, importarDesde, config };
+  // =======================================================================
+  // Reconstruir el mes con Nubank («el banco manda»)
+  // =======================================================================
+
+  const CLAVE_COPIA = 'copiaReconstruccion';
+  const CONSERVAR_DECISION = ['interno', 'liquidacion', 'descartado'];
+
+  /**
+   * Rehace el mes abierto con lo que trae Nubank:
+   *  1. guarda una copia completa dentro de la app (para deshacer);
+   *  2. quita del mes lo apuntado a mano y lo importado (y, con el sueldo en
+   *     partes, el ingreso fijo del día 1: el sueldo real llega del banco);
+   *  3. si hubo adelanto desde Caixa al final del mes anterior (D14), el mes
+   *     empieza ese día;
+   *  4. vuelve a pasar todo lo del banco por las reglas: lo dudoso, a preguntas.
+   * Las decisiones tuyas sin efecto en techos (entre mis cuentas, pago de
+   * tarjeta, no contarlo) se conservan.
+   */
+  async function reconstruirMes() {
+    const abierto = await comandos.periodoActual();
+    const datos = await repo.exportar();
+    datos.settings = (datos.settings ?? []).filter((r) => r.key !== CLAVE_COPIA);
+    await repo.motor.guardar('settings', { key: CLAVE_COPIA, ts: reloj.ahora(), periodId: abierto.id, datos });
+
+    const ajustes = await repo.ajustes();
+    const conCiclo = Boolean(ajustes?.ciclo?.activo);
+    const e = await estado();
+
+    // ¿Empieza el mes con un adelanto de finales del anterior?
+    let inicio = abierto.inicio ?? `${abierto.id}-01`;
+    const bancos = e.config.adelanto?.bancos ?? [];
+    if (conCiclo && bancos.length) {
+      const anterior = anteriorPeriodo(abierto.id);
+      const dia = ajustes.ciclo.diaAdelanto ?? DIA_ADELANTO_POR_DEFECTO;
+      const fechas = (await repo.bancoTodos())
+        .filter((r) => r.mov?.sentido === 'credito' && bancos.includes(soloDigitos(r.mov.contraparte?.banco)) && periodoDeFecha(r.mov.localDate) === anterior && diaDeFecha(r.mov.localDate) >= dia)
+        .map((r) => r.mov.localDate)
+        .sort();
+      if (fechas.length) inicio = fechas[0];
+    }
+
+    // Quitar del mes lo manual, lo importado y (con ciclo) el ingreso fijo.
+    let quitados = 0;
+    for (const m of await repo.movimientos({ periodId: abierto.id })) {
+      const origen = m.origen ?? 'manual';
+      if (origen === 'manual' || origen === 'nubank' || (conCiclo && origen === 'ingreso-normal')) {
+        const r = await comandos.anularMovimiento(m.id, { porEdicion: true });
+        if (r.ok) quitados += 1;
+      }
+    }
+
+    if (inicio < `${abierto.id}-01`) {
+      const p = await repo.periodo(abierto.id);
+      await repo.guardarPeriodo({ ...p, inicio });
+    }
+
+    // La bandeja desde el inicio vuelve a «nuevo».
+    for (const r of await repo.bancoTodos()) {
+      if (!r.mov || r.mov.localDate < inicio || r.estado === 'eliminado') continue;
+      if (r.decididoPor === 'usuario' && CONSERVAR_DECISION.includes(r.estado)) continue;
+      await repo.guardarBanco({
+        ...r, estado: 'nuevo', movementId: null, motivo: 'RECONSTRUCCION', decididoPor: null, editadoManual: false,
+        candidatos: null, candidatosInfo: null, ignorarManual: false, manualesDescartados: [], revisadoManual: false,
+        veredicto: null, requiere: null, opciones: null, restoCents: null, reposicionCents: null, clasificacion: null,
+      });
+    }
+
+    // Las reposiciones de Caixinha se rehacen desde el inicio.
+    const deudas = (e.deudas ?? [])
+      .filter((d) => d.fecha < inicio)
+      .map((d) => {
+        const abonos = d.abonos.filter((a) => a.fecha < inicio);
+        return { ...d, abonos, pendienteCents: d.importeCents - abonos.reduce((t, a) => t + a.cents, 0) };
+      });
+    await repo.guardarEstadoBanco({ deudas, importarDesde: inicio });
+
+    const resumen = await procesar();
+    await repo.agregarEvento({ tipo: 'MES_RECONSTRUIDO', periodId: abierto.id, detalle: { quitados, inicio } });
+    return { ok: true, quitados, inicio, resumen, pendientes: (await pendientes()).length };
+  }
+
+  /** Vuelve exactamente a como estaba todo antes de reconstruir. */
+  async function deshacerReconstruccion() {
+    const copia = await repo.motor.obtener('settings', CLAVE_COPIA);
+    if (!copia?.datos) return { ok: false, codigo: 'SIN_COPIA' };
+    await repo.vaciar();
+    await repo.importar(copia.datos);
+    return { ok: true };
+  }
+
+  async function hayCopiaReconstruccion() {
+    const copia = await repo.motor.obtener('settings', CLAVE_COPIA);
+    return copia ? { ts: copia.ts, periodId: copia.periodId } : null;
+  }
+
+  return { recibir, procesar, pendientes, resolver, resumen, estado, importarDesde, config, reconstruirMes, deshacerReconstruccion, hayCopiaReconstruccion };
 }
