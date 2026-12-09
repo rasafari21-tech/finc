@@ -15,6 +15,7 @@ import { crearRepo } from '../datos/repo.js';
 import { crearComandos } from './comandos.js';
 import { crearBanco } from './banco.js';
 import { crearPasarela, PASARELA_POR_DEFECTO } from './pasarela.js';
+import { ISPB_CAIXA } from '../dominio/banco/propios.js';
 import { relojReal } from './reloj.js';
 import { crearEstado, capturaVacia } from './estado.js';
 
@@ -876,6 +877,17 @@ const acciones = {
     espera.postMessage({ type: 'ACTIVAR_AHORA' });
   },
 
+  /** Sueldo en partes (D14). */
+  async 'alternar-ciclo'(_el, s) {
+    const activo = !s.ajustes?.ciclo?.activo;
+    await comandos.configurarCiclo({ activo });
+    await banco.config.fijarAdelanto(activo ? [ISPB_CAIXA] : []);
+    await refrescar();
+    abrirHoja({ tipo: 'ajustes', estadisticas: await repo.estadisticas() });
+    brindar(activo ? 'Sueldo en partes activado.' : 'Sueldo en partes desactivado: vuelve el ingreso fijo del día 1.');
+    if (await pasarela.emparejada()) pasarela.subirConfig().catch(() => null);
+  },
+
   async 'banco-pendiente'() {
     await abrirPendiente();
   },
@@ -1320,7 +1332,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-export const VERSION_APP = 'v22';
+export const VERSION_APP = 'v23';
 
 let registroSW = null;
 let recargaPendiente = false;

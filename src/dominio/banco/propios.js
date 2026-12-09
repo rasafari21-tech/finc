@@ -21,10 +21,13 @@ import { OPERADORES, soloDigitos } from '../predicados.js';
 /** ISPB de Nu Pagamentos: pagar una factura a este banco es liquidar la tarjeta Nubank. */
 export const ISPB_NUBANK = '18236120';
 
-export const ACCIONES = ['interno', 'rescate', 'aporte', 'liquidacion', 'gasto', 'ingreso', 'nomina', 'reembolso', 'pendiente'];
+export const ACCIONES = ['interno', 'rescate', 'aporte', 'liquidacion', 'gasto', 'ingreso', 'nomina', 'adelanto', 'reembolso', 'pendiente'];
 
 /** ISPB de Banco Inter, para registrar cuentas de Inter sin buscar el número. */
 export const ISPB_INTER = '00416968';
+
+/** ISPB de Caixa Econômica Federal: de ahí llega el adelanto del sueldo (D14). */
+export const ISPB_CAIXA = '00360305';
 
 /** Las reglas del usuario viven en esta franja: detrás de internos y operaciones conocidas. */
 export const PRIORIDAD_USUARIO = { min: 300, max: 599, porDefecto: 500 };
@@ -44,6 +47,8 @@ export function configuracionPorDefecto() {
     // («Aplicação RDB») solo puede ser uno de estos (decisión D4 revisada).
     caixinha: { destinos: CAIXINHA_POR_DEFECTO.map((d) => ({ ...d })) },
     bancosTarjetaPropia: [ISPB_NUBANK],
+    // D14: bancos desde los que llega el adelanto del sueldo. Vacío = sin ciclo.
+    adelanto: { bancos: [] },
     reglas: [],
   };
 }
@@ -75,6 +80,7 @@ export function normalizarConfiguracion(config = {}) {
     pagadoresNomina: unicos((config.pagadoresNomina ?? []).map(soloDigitos).filter((d) => d.length === 11 || d.length === 14)),
     caixinha: { destinos: destinosCaixinha },
     bancosTarjetaPropia: unicos((config.bancosTarjetaPropia ?? base.bancosTarjetaPropia).map(soloDigitos).filter(Boolean)),
+    adelanto: { bancos: unicos((config.adelanto?.bancos ?? []).map(soloDigitos).filter(Boolean)) },
     reglas: Array.isArray(config.reglas) ? config.reglas : [],
   };
 }

@@ -122,6 +122,17 @@ export function reglasBase(config) {
     });
   }
 
+  if (config.adelanto?.bancos?.length) {
+    r.push({
+      id: 'B-230',
+      prioridad: 230,
+      nombre: 'Sueldo desde Caixa',
+      cuando: y(op('sentidoEs', 'credito'), op('bancoContraparteEn', ...config.adelanto.bancos)),
+      entonces: { accion: 'adelanto' },
+      porque: 'Dinero de tu sueldo que llega desde Caixa: llena las metas del mes y, si llega en los últimos días, abre el mes siguiente (D14).',
+    });
+  }
+
   // --- 600: actividad oficial del comercio (CNAE) --------------------------
 
   let n = 0;
