@@ -357,7 +357,7 @@ export function hojaCategorias({ bucket, modo }) {
 }
 
 /** Ajustes. */
-export function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco }) {
+export function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco, version }) {
   const p = ajustes.pesos;
   const n = ajustes.notificaciones ?? {};
   const ing = ajustes.ingresoNormal ?? {};
@@ -432,6 +432,7 @@ export function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco 
 
     <h3>Almacén</h3>
     <div class="lista">
+      ${version ? `<div class="fila"><span class="t">Versión de la app</span><span class="v">${esc(version)}</span></div>` : ''}
       <div class="fila"><span class="t">Motor</span><span class="v">${esc(estadisticas.motor)}</span>
         <span class="s">${estadisticas.persistente ? 'los datos sobreviven al cierre' : 'solo en memoria de esta sesión'}</span></div>
       <div class="fila"><span class="t">Cifrado</span><span class="v">${boveda.cifra ? 'sí' : 'no'}</span>

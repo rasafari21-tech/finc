@@ -6,7 +6,7 @@
  * es la fuente de verdad y el dominio nunca sale del dispositivo.
  */
 
-const VERSION = 'v15';
+const VERSION = 'v16';
 const SHELL = `shell-${VERSION}`;
 const ASSETS = `assets-${VERSION}`;
 
@@ -15,7 +15,7 @@ const PRECARGA = [
   './index.html',
   './manifest.webmanifest',
   './estilos/app.css?v=10',
-  './src/app/main.js?v=11',
+  './src/app/main.js?v=12',
   './src/app/comandos.js',
   './src/app/banco.js',
   './src/app/pasarela.js',
@@ -58,7 +58,10 @@ self.addEventListener('install', (evento) => {
     caches.open(SHELL).then((cache) =>
       // addAll falla entero si un recurso falla; se añaden de uno en uno para
       // que un icono ausente no impida instalar el Service Worker.
-      Promise.all(PRECARGA.map((url) => cache.add(url).catch(() => null))),
+      // `cache: 'reload'` salta la caché HTTP del navegador. GitHub Pages deja
+      // los archivos 10 minutos en ella: sin esto, una versión nueva instalada
+      // justo después de publicar podía guardar archivos viejos como nuevos.
+      Promise.all(PRECARGA.map((url) => cache.add(new Request(url, { cache: 'reload' })).catch(() => null))),
     ),
   );
   // Sin skipWaiting(): el worker nuevo espera. Una recarga automatica mientras
@@ -105,7 +108,7 @@ self.addEventListener('fetch', (evento) => {
         if (cacheado) {
           // Revalidacion en segundo plano: nunca bloquea la respuesta.
           evento.waitUntil(
-            fetch(peticion)
+            fetch(peticion.url, { cache: 'no-cache' })
               .then((red) => red.ok && caches.open(SHELL).then((c) => c.put('./index.html', red.clone())))
               .catch(() => null),
           );
