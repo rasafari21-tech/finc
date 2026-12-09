@@ -44,17 +44,20 @@ certeza queda en `null`; nunca se rellena por inferencia.
 | `cuentaId` | string | id de la cuenta en el proveedor |
 | `tipoCuenta` | `'corriente'｜'tarjeta'` | |
 | `sentido` | `'debito'｜'credito'` | Del campo de tipo del proveedor, **no del signo** del importe. |
-| `importeCents` | entero > 0 | Vía `parsearCentavos` de `src/dominio/dinero.js`. |
+| `importeCents` | entero ≥ 0 | Valor absoluto vía `parsearCentavos` de `src/dominio/dinero.js`. |
 | `fechaISO` | string | Tal como llega. |
 | `localDate` | `YYYY-MM-DD` | `fechaLocal(ts, 'America/Sao_Paulo')` de `src/dominio/periodo.js`. |
 | `estado` | `'pendiente'｜'confirmado'` | |
 | `descripcion` | string | Texto del banco. |
-| `metodo` | `'pix'｜'ted'｜'tarjeta'｜'boleto'｜'otro'｜null` | |
-| `contraparte` | `{nombre, documento, clavePix}｜null` | *A confirmar en Fase 4* qué subcampos llegan. |
+| `metodo` | `'pix'｜'ted'｜'tarjeta'｜'boleto'｜'inversion'｜'otro'｜null` | `inversion` = aporte o rescate de Caixinha/RDB. |
+| `operacion` | string｜null | `operationType` del proveedor tal cual (p. ej. `PIX`, `CARTAO`, `RESGATE_APLIC_FINANCEIRA`). Ojo: Pluggy usa `RESGATE_…` también para los **aportes**. |
+| `contraparte` | `{nombre, documento, tipoDocumento, banco, agencia, cuenta}｜null` | La otra parte: el receptor en un débito, el pagador en un crédito. Pluggy no envía clave Pix. |
+| `titular` | `{documento, banco, agencia, cuenta}｜null` | Tu lado del movimiento. Con `contraparte` permite reconocer transferencias entre cuentas propias. |
+| `comercio` | `{nombre, cnpj, cnae, categoria}｜null` | Del `merchant` de Pluggy. |
 | `tarjeta` | `{facturaId, cuota, totalCuotas, fechaCompra}｜null` | Solo en cuentas de tarjeta. |
 | `categoriaProveedor` | string｜null | Solo informativo; **nunca** decide el techo. |
 | `huella` | string | SHA-256 de `cuentaId · importeCents · localDate · descripción normalizada`. |
-| `version` | entero | Sube cuando cambia cualquier campo. |
+| `firma` | string | SHA-256 del movimiento normalizado. La pasarela la usa para saber si cambió; si cambia, el movimiento recibe un `seq` nuevo. |
 | `eliminado` | boolean | El proveedor dejó de devolverlo. |
 
 ---
@@ -63,19 +66,27 @@ certeza queda en `null`; nunca se rellena por inferencia.
 
 ### 3.1 Tablas D1
 
-```sql
-movimientos      (id_externo TEXT PRIMARY KEY, seq INTEGER UNIQUE, version INTEGER,
-                  huella TEXT, eliminado INTEGER, cuerpo_cifrado TEXT, actualizado_en INTEGER)
-conexion         (id INTEGER PRIMARY KEY CHECK (id = 1), estado TEXT, ultima_sync_ok INTEGER,
-                  consentimiento_caduca INTEGER, error_codigo TEXT)
-webhooks_vistos  (id TEXT PRIMARY KEY, recibido_en INTEGER)
-suscripciones_push (endpoint TEXT PRIMARY KEY, p256dh TEXT, auth TEXT)
-bitacora         (seq INTEGER PRIMARY KEY, ts INTEGER, tipo TEXT, codigo TEXT)  -- sin importes ni textos
-```
+Definidas en [`pasarela/esquema.sql`](../../pasarela/esquema.sql):
 
-`seq` crece en cada inserción **o cambio de versión**: es el cursor de la PWA.
-Una fila con la misma `version` no se reescribe: recibir el mismo movimiento N
-veces no cambia nada.
+| Tabla | Contenido |
+|---|---|
+| `movimientos` | `id_externo` (PK), `seq` (único, cursor), `firma`, `cuenta_id`, `fecha_local`, `eliminado`, `cuerpo` (**cifrado**), `actualizado_en` |
+| `estado` | Clave-valor: dispositivo emparejado (hash del token + clave pública), conexión, contador de `seq` |
+| `bitacora` | `ts`, `tipo`, `codigo`, `n`: solo códigos y conteos; se conservan las últimas 1.000 |
+
+En claro quedan solo `id_externo`, `cuenta_id` y `fecha_local`, que la pasarela
+necesita para detectar movimientos que el banco dejó de devolver. Importes,
+descripciones, nombres y documentos van dentro de `cuerpo`.
+
+Cada cambio (nuevo, modificado o eliminado) recibe el siguiente `seq` en un
+`batch` transaccional junto con el contador: recibir el mismo movimiento N
+veces no cambia nada, porque si la `firma` coincide no se escribe.
+
+**Descarga completa por refresco.** La v2 de Pluggy no filtra por fecha de
+actualización, así que en cada refresco nuevo (una vez al día) se descarga el
+histórico entero (~6 meses) y se compara por firma. Un movimiento ausente se
+marca `eliminado` solo si cae dentro de la ventana devuelta y la descarga no es
+sospechosamente corta (menos de la mitad que antes).
 
 ### 3.2 Rutas
 
@@ -85,7 +96,8 @@ veces no cambia nada.
 | `GET /estado` | Estado de la conexión, última sync correcta, caducidad del consentimiento, último error. |
 | `POST /webhook/<token>` | *Opcional, fuera del alcance inicial.* Si algún día se activa: deduplica por id de evento y solo dispara una sincronización. |
 | `POST /emparejar` | Registra la clave pública del dispositivo y devuelve el token de acceso. Solo con código de un solo uso. |
-| `POST /revocar` | Desconecta, vacía D1 y desempareja. |
+| `POST /sincronizar` | Importa ahora aunque el refresco no haya cambiado (relee Pluggy; no fuerza consulta al banco). |
+| `POST /revocar` | Vacía D1 y desempareja. |
 | `POST /push/suscribir` | Guarda la suscripción Web Push. |
 | cron (cada hora) | Con una apiKey vigente (se renueva antes de sus ~2 h), lee solo el item (`lastUpdatedAt`, `status`). **Si cambió respecto a la última importación**, importa las transacciones creadas o modificadas desde entonces. Si no cambió, no hace nada más. Comprueba también el estado y la caducidad del consentimiento. A las 07:00 America/Sao_Paulo (`0 10 * * *` UTC; Brasil no tiene horario de verano) envía el `RESUMEN_DIARIO`. |
 
@@ -252,10 +264,13 @@ anonimizada en [`forma-datos.json`](./forma-datos.json).
 | Tipo de operación | — | `operationType`: `PIX`, `CARTAO` (compra con débito), `RESGATE_APLIC_FINANCEIRA` (rescate de inversión / Caixinha). |
 | Contraparte de Pix | Parcial | ✅ `paymentData.payer` / `receiver` con **nombre, documento (CPF/CNPJ), banco, agencia y cuenta** en todas. **No hay clave Pix.** Las cuentas propias se reconocerán por **CPF + banco/cuenta**, no por clave Pix. |
 | Comercio | — | ✅ `merchant` con `businessName`, `cnpj`, `cnae` y `category`: base sólida para reglas por comercio. |
-| Aportes a Caixinha | — | ⚠️ Aparecen rescates (`RESGATE_APLIC_FINANCEIRA`) pero **ningún aporte** con un `operationType` propio. Hay que identificar cómo llega el aporte antes de implementar D4. |
-| Tarjeta de crédito | Transacciones con `creditCardMetadata` y facturas | ⚠️ **La cuenta de tarjeta existe pero llegó con 0 transacciones y 0 facturas.** Puede ser que la primera recogida aún no las trajera o que el consentimiento no las incluya. Se vuelve a medir tras el siguiente refresco. |
+| Aportes y rescates de Caixinha | — | ✅ Los dos llegan con `operationType: RESGATE_APLIC_FINANCEIRA` (**también los aportes**). Se distinguen por `type` y descripción: **aporte = `DEBIT` «Aplicação RDB»**, **rescate = `CREDIT` «Resgate RDB»**. D4 se apoya en eso, no en `operationType`. |
+| Tarjeta de crédito | Transacciones con `creditCardMetadata` y facturas | La cuenta de tarjeta existe, autorizada, con 0 transacciones y 0 facturas: **aún no se ha usado**. Se medirá cuando haya compras. |
 | `PENDING → POSTED` conserva id | Sí | Sin datos: todo llegó `POSTED` y no hay tarjeta todavía. |
 | Cuotas | — | Sin datos (depende de la tarjeta). |
-| Paginación | — | ⚠️ La cuenta corriente devolvió **exactamente 365** transacciones con `next: null`. Puede ser casualidad o un tope; se vigila en la próxima ejecución. |
+| Paginación y filtros v2 | — | Una sola página (365, `next: null`). Acepta `createdAtFrom`; **rechaza `from`, `pageSize` y `updatedAtFrom`**. Sin filtro por actualización, el servidor descarga el histórico completo en cada refresco (una vez al día, poco volumen) para no perder cambios de estado. |
+| Histórico | ~12 meses | **≈ 6 meses** (primer movimiento 2026-06-14). |
+| Fechas | — | `date` con hora real en UTC (no medianoche): la conversión a `America/Sao_Paulo` es fiable. Llegan ordenadas de más reciente a más antigua. |
+| Transferencias entre cuentas propias | — | ✅ Pix con `category: "Same person transfer"` y el mismo CPF como pagador y receptor. |
 | Webhooks en uso personal | Dudoso | No probado: D2 ya no los necesita. |
 | Leer el item no gasta cuota | Solo el PATCH consulta al banco | No contradicho; se verifica en Fase 5 con el uso horario. |

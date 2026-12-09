@@ -1,0 +1,130 @@
+/**
+ * Rutas del Worker: emparejar, token, CORS, estado, sync y revocar.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { crearD1 } from './apoyo/d1.js';
+import { crearFetchPluggy } from './apoyo/pluggy-falso.js';
+import { atender } from '../src/index.js';
+import { crearAlmacen } from '../src/almacen.js';
+import { crearProveedorPluggy } from '../src/adaptadores/pluggy.js';
+import { cifrar, descifrar, generarParDispositivo, importarClavePublica } from '../src/cifrado.js';
+import { ejecutarCiclo } from '../src/sincronizar.js';
+
+const ORIGEN = 'https://rasafari21-tech.github.io';
+const CODIGO = 'codigo-de-emparejar-ficticio-largo';
+
+function entorno() {
+  return { DB: crearD1(), ORIGEN_PWA: ORIGEN, CODIGO_EMPAREJAR: CODIGO, PLUGGY_CLIENT_ID: 'id', PLUGGY_CLIENT_SECRET: 's', PLUGGY_ITEM_ID: 'item-ficticio' };
+}
+
+function pedir(env, metodo, ruta, { cuerpo, token, origen = ORIGEN } = {}) {
+  const headers = { Origin: origen };
+  if (cuerpo) headers['Content-Type'] = 'application/json';
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return atender(new Request(`https://pasarela.ejemplo${ruta}`, { method: metodo, headers, body: cuerpo ? JSON.stringify(cuerpo) : undefined }), env);
+}
+
+async function emparejado() {
+  const env = entorno();
+  const par = await generarParDispositivo();
+  const r = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: CODIGO, clavePublica: par.publicaJwk } });
+  const { token } = await r.json();
+  return { env, par, token };
+}
+
+/** Importa con el Pluggy falso, como haría el cron. */
+async function importar(env) {
+  const proveedor = crearProveedorPluggy({ clientId: 'id', clientSecret: 's', itemId: 'item-ficticio', fetch: crearFetchPluggy().fetch });
+  return ejecutarCiclo({ almacen: crearAlmacen(env.DB), proveedor, cifrar, importarClave: importarClavePublica });
+}
+
+test('emparejar con código erróneo: 403', async () => {
+  const env = entorno();
+  const par = await generarParDispositivo();
+  const r = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: 'otro', clavePublica: par.publicaJwk } });
+  assert.equal(r.status, 403);
+});
+
+test('emparejar con un código demasiado corto en el servidor: siempre 403', async () => {
+  const env = { ...entorno(), CODIGO_EMPAREJAR: 'corto' };
+  const par = await generarParDispositivo();
+  const r = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: 'corto', clavePublica: par.publicaJwk } });
+  assert.equal(r.status, 403);
+});
+
+test('emparejar con clave inválida: 400', async () => {
+  const r = await pedir(entorno(), 'POST', '/emparejar', { cuerpo: { codigo: CODIGO, clavePublica: { kty: 'RSA' } } });
+  assert.equal(r.status, 400);
+});
+
+test('emparejar: devuelve token y en D1 solo queda su hash', async () => {
+  const { env, token } = await emparejado();
+  assert.ok(token && token.length >= 40);
+  const filas = env.DB.crudo.prepare('SELECT valor FROM estado').all();
+  assert.ok(!JSON.stringify(filas).includes(token));
+});
+
+test('sin token o con token falso: 401', async () => {
+  const { env } = await emparejado();
+  assert.equal((await pedir(env, 'GET', '/estado')).status, 401);
+  assert.equal((await pedir(env, 'GET', '/sync', { token: 'falso' })).status, 401);
+});
+
+test('CORS solo para el origen de la PWA', async () => {
+  const { env, token } = await emparejado();
+  const bueno = await pedir(env, 'GET', '/estado', { token });
+  assert.equal(bueno.headers.get('Access-Control-Allow-Origin'), ORIGEN);
+  const malo = await pedir(env, 'GET', '/estado', { token, origen: 'https://otro.ejemplo' });
+  assert.equal(malo.headers.get('Access-Control-Allow-Origin'), null);
+  const pre = await pedir(env, 'OPTIONS', '/sync');
+  assert.equal(pre.status, 204);
+  assert.match(pre.headers.get('Access-Control-Allow-Headers'), /Authorization/);
+});
+
+test('estado y sync tras importar: el iPhone descifra lo que recibe', async () => {
+  const { env, par, token } = await emparejado();
+  await importar(env);
+
+  const estado = await (await pedir(env, 'GET', '/estado', { token })).json();
+  assert.equal(estado.estado, 'ACTIVA');
+  assert.ok(estado.movimientos > 0);
+  assert.equal(estado.consentimientoCaduca, '2027-12-09T17:35:51.716Z');
+  assert.ok(!JSON.stringify(estado).match(/importe|Ficticio/));
+
+  const pagina = await (await pedir(env, 'GET', '/sync?desde=0&limite=4', { token })).json();
+  assert.equal(pagina.movimientos.length, 4);
+  assert.equal(pagina.hayMas, true);
+  const mov = JSON.parse(await descifrar(pagina.movimientos[0].cuerpo, par.privada, pagina.movimientos[0].idExterno));
+  assert.equal(mov.proveedor, 'pluggy');
+
+  const resto = await (await pedir(env, 'GET', `/sync?desde=${pagina.cursor}&limite=500`, { token })).json();
+  assert.equal(resto.hayMas, false);
+  assert.equal(pagina.movimientos.length + resto.movimientos.length, estado.movimientos);
+});
+
+test('reemparejar invalida el token anterior y vacía lo cifrado para la clave vieja', async () => {
+  const { env, token } = await emparejado();
+  await importar(env);
+  const nuevo = await generarParDispositivo();
+  const r = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: CODIGO, clavePublica: nuevo.publicaJwk } });
+  assert.equal(r.status, 200);
+  assert.equal((await pedir(env, 'GET', '/estado', { token })).status, 401);
+  assert.equal(env.DB.crudo.prepare('SELECT COUNT(*) AS n FROM movimientos').get().n, 0);
+});
+
+test('revocar: vacía todo y el token deja de valer', async () => {
+  const { env, token } = await emparejado();
+  await importar(env);
+  const r = await pedir(env, 'POST', '/revocar', { token });
+  assert.equal(r.status, 200);
+  assert.equal(env.DB.crudo.prepare('SELECT COUNT(*) AS n FROM movimientos').get().n, 0);
+  assert.equal((await pedir(env, 'GET', '/estado', { token })).status, 401);
+});
+
+test('ruta desconocida: 404 (tras autenticar)', async () => {
+  const { env, token } = await emparejado();
+  assert.equal((await pedir(env, 'GET', '/nada', { token })).status, 404);
+});

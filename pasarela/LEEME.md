@@ -3,7 +3,53 @@
 Servidor mínimo de la integración con Nubank (Cloudflare Worker). Diseño en
 [`docs/banco/DISEÑO.md`](../docs/banco/DISEÑO.md).
 
-Hoy solo contiene la **sonda de la Fase 4**. El Worker llega en la Fase 5.
+Recoge los movimientos de Nubank vía Meu Pluggy, los cifra para tu iPhone y
+los sirve por cursor. **No clasifica ni contabiliza**: eso lo hace FINC en el
+teléfono.
+
+## Estructura
+
+```
+src/index.js               rutas del Worker y cron horario
+src/sincronizar.js         ciclo: ¿cambió el refresco? → descargar → comparar → guardar
+src/adaptadores/pluggy.js  único archivo que conoce Pluggy (v2/transactions)
+src/proveedor.js           contrato neutro y utilidades
+src/almacen.js             D1: movimientos por seq, estado, bitácora
+src/cifrado.js             ECDH P-256 + AES-GCM para el dispositivo
+src/acceso.js              emparejar, token, CORS
+esquema.sql                tablas D1
+test/                      node --test, con SQLite real (node:sqlite)
+herramientas/sonda.js      sonda de la Fase 4
+```
+
+Reutiliza `fechaLocal` y `parsearCentavos` del dominio de FINC (`src/dominio/`):
+no hay una segunda implementación de fechas ni importes.
+
+## Rutas
+
+| Ruta | Acceso |
+|---|---|
+| `POST /emparejar` `{codigo, clavePublica}` | Código de emparejar |
+| `GET /estado` | Token |
+| `GET /sync?desde=<seq>&limite=<n>` | Token |
+| `POST /sincronizar` | Token |
+| `POST /revocar` | Token |
+
+## Desplegar (cuando la Fase 7 permita emparejar el iPhone)
+
+Sin dispositivo emparejado la pasarela no guarda nada, así que desplegarla antes
+no aporta. Pasos, todos con el plan gratuito de Cloudflare:
+
+1. Cuenta en cloudflare.com.
+2. `npx wrangler d1 create finc-banco` y pegar el `database_id` en `wrangler.toml`.
+3. `npx wrangler d1 execute finc-banco --remote --file=esquema.sql`
+4. Secretos: `npx wrangler secret put PLUGGY_CLIENT_ID` (y `PLUGGY_CLIENT_SECRET`,
+   `PLUGGY_ITEM_ID`, `CODIGO_EMPAREJAR`: una frase aleatoria de 24+ caracteres
+   que solo tú conoces).
+5. `npx wrangler deploy`
+
+Si no tienes ordenador, se hará con un flujo de GitHub Actions que lee esos
+mismos secretos del repositorio.
 
 ## Fase 4: la sonda
 
