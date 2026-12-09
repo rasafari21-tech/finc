@@ -25,7 +25,7 @@ Nubank ─Open Finance→ Meu Pluggy ─API→ pasarela/ (Cloudflare Worker)    
                                        │   que conoce a Pluggy   ──────────────→ almacén `banco` (bandeja)
                                        ├ normaliza → MovimientoBancario            → dominio/banco: reglas
                                        ├ D1: id externo único, seq, versión        → reglas núcleo R-xx
-                                       ├ cron horario + POST /webhook/<token>      → comandos.registrar*
+                                       ├ cron diario 07:00 BRT (+08:00, 10:00)     → comandos.registrar*
                                        └ Web Push sin cifras
 ```
 
@@ -83,11 +83,11 @@ veces no cambia nada.
 |---|---|
 | `GET /sync?desde=<seq>` | Filas con `seq > desde`, en orden, por páginas. |
 | `GET /estado` | Estado de la conexión, última sync correcta, caducidad del consentimiento, último error. |
-| `POST /webhook/<token>` | Deduplica por id de evento y **dispara una sincronización**. El cuerpo no se usa como dato. |
+| `POST /webhook/<token>` | *Opcional, fuera del alcance inicial.* Si algún día se activa: deduplica por id de evento y solo dispara una sincronización. |
 | `POST /emparejar` | Registra la clave pública del dispositivo y devuelve el token de acceso. Solo con código de un solo uso. |
 | `POST /revocar` | Desconecta, vacía D1 y desempareja. |
 | `POST /push/suscribir` | Guarda la suscripción Web Push. |
-| cron | Sondeo horario de respaldo, renovación de apiKey, avisos de caducidad. |
+| cron | **07:00 America/Sao_Paulo** (`0 10 * * *` en UTC; Brasil no tiene horario de verano): sincronización diaria y resumen. Reintentos a las 08:00 y 10:00 solo si falló o si el item no se refrescó en las últimas 20 h. Renueva la apiKey en cada ejecución y comprueba la caducidad del consentimiento. |
 
 ### 3.3 Seguridad
 
@@ -215,7 +215,7 @@ futuras llegan por adelantado y el signo de los importes en cuentas de tarjeta.
 ## 7. Avisos
 
 Web Push sin carga cifrada: solo una plantilla y conteos, nunca cifras.
-Plantillas: `RESUMEN_DIARIO`, `RESUMEN_SEMANAL`, `INTEGRACION_FALLA`,
+Plantillas: `RESUMEN_DIARIO` (tras la sincronización de las 07:00), `RESUMEN_SEMANAL`, `INTEGRACION_FALLA`,
 `REAUTORIZAR` (30, 7 y 1 días antes de que caduque el consentimiento). El
 manejador `push` de `sw.js` ya existe. Requiere iOS 16.4+ y la app añadida a la
 pantalla de inicio.
@@ -228,7 +228,7 @@ pantalla de inicio.
 |---|---|
 | Robo del secreto de Pluggy | Solo en secretos del Worker; nunca en el teléfono ni en el repo |
 | Llamadas ajenas a la pasarela | Token de dispositivo y CORS |
-| Webhook falsificado | Solo dispara una sincronización contra la API; su cuerpo no es dato |
+| Webhook falsificado | No hay webhook en el alcance inicial; si se activa, solo dispararía una sincronización |
 | Lectura de D1 | Cuerpos cifrados para la clave del dispositivo |
 | Fugas en logs | Bitácora sin importes ni textos |
 | Teléfono desbloqueado ajeno | Igual que hoy (datos en claro por decisión previa; `boveda.js` disponible) |
@@ -239,7 +239,7 @@ pantalla de inicio.
 
 | Punto | Documentación | Real |
 |---|---|---|
-| Frecuencia de refresco de Meu Pluggy | 24 h | — |
+| Frecuencia de refresco de Meu Pluggy y hora del refresco (decide si las 07:00 bastan) | 24 h | — |
 | Webhooks en uso personal | Dudoso | — |
 | `PENDING → POSTED` conserva id | Sí (update con `billId`) | — |
 | Contraparte de Pix (nombre / documento / clave) | Parcial | — |

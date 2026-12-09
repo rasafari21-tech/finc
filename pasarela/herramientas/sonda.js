@@ -266,6 +266,38 @@ export function cadencia(ejecuciones) {
 }
 
 // =========================================================================
+// Modo público (puro)
+// =========================================================================
+
+/** Un conteo se convierte en presencia: true si hubo alguno. Recursivo en mapas. */
+function aPresencia(v) {
+  if (typeof v === 'number') return v > 0;
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, aPresencia(x)]));
+  }
+  return v;
+}
+
+/**
+ * Versión del informe apta para un repositorio público.
+ *
+ * Incluso los conteos dicen algo de una vida financiera (cuántas compras al
+ * mes, cuántas a plazos). Aquí cada conteo pasa a «hubo / no hubo» y el total
+ * de transacciones desaparece. Se conservan la forma, las enumeraciones, los
+ * códigos HTTP, las fechas del item y el rango de meses del histórico.
+ */
+export function paraPublicar(informe) {
+  const { resumen, cambiosDesdeLaEjecucionAnterior, ...resto } = informe;
+  const { transacciones, mesMasAntiguo, mesMasReciente, ...conteos } = resumen;
+  return {
+    ...resto,
+    modo: 'publico',
+    cambiosDesdeLaEjecucionAnterior: cambiosDesdeLaEjecucionAnterior ? aPresencia(cambiosDesdeLaEjecucionAnterior) : null,
+    resumen: { hayTransacciones: transacciones > 0, mesMasAntiguo, mesMasReciente, ...aPresencia(conteos) },
+  };
+}
+
+// =========================================================================
 // Red y E/S
 // =========================================================================
 
@@ -384,8 +416,16 @@ async function main() {
     },
   };
 
+  const publico = process.env.SONDA_PUBLICO === '1';
   await mkdir(dirname(salida), { recursive: true });
-  await writeFile(salida, `${JSON.stringify(informe, null, 2)}\n`);
+  await writeFile(salida, `${JSON.stringify(publico ? paraPublicar(informe) : informe, null, 2)}\n`);
+
+  if (publico) {
+    // En un runner público los logs los ve cualquiera: ni conteos.
+    console.log('Listo (modo público).');
+    console.log(`Forma escrita en ${salida}`);
+    return;
+  }
 
   console.log(`Listo. ${informe.resumen.transacciones} transacciones en ${listaCuentas.length} cuentas.`);
   console.log(`Forma escrita en ${salida}`);

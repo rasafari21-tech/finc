@@ -21,7 +21,18 @@ Solo lee: no crea conexiones ni fuerza actualizaciones.
 
 **No pegues el `CLIENT_SECRET` en el chat ni lo subas al repositorio.**
 
-### 2. Ejecutar (en tu ordenador, Node 18 o superior)
+### 2a. Ejecutar sin ordenador (GitHub Actions)
+
+1. En github.com, en el repositorio: **Settings → Secrets and variables →
+   Actions → New repository secret**. Crea `PLUGGY_CLIENT_ID`,
+   `PLUGGY_CLIENT_SECRET` y `PLUGGY_ITEM_ID`.
+2. El flujo `.github/workflows/sonda.yml` se ejecuta al subir cambios a la rama
+   de la integración que toquen la sonda o `docs/banco/.disparar-sonda`.
+3. Como el repositorio es **público**, corre en *modo público*: sin conteos, solo
+   forma, enumeraciones y fechas del item. El resultado se guarda solo en
+   `docs/banco/forma-datos.json`.
+
+### 2b. Ejecutar en tu ordenador (Node 18 o superior)
 
 ```
 PLUGGY_CLIENT_ID=… PLUGGY_CLIENT_SECRET=… PLUGGY_ITEM_ID=… npm run sonda

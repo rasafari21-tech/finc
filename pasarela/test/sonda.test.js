@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 
 import {
   acumularForma, ordenarForma, fechasDelItem, resumir,
-  instantaneaIds, comparar, cadencia, huella,
+  instantaneaIds, comparar, cadencia, huella, paraPublicar,
 } from '../herramientas/sonda.js';
 
 const CUENTA_CORRIENTE = { id: 'acc-ficticia-1', type: 'BANK', subtype: 'CHECKING_ACCOUNT' };
@@ -123,4 +123,26 @@ test('la cadencia se mide entre refrescos distintos', () => {
     { itemLastUpdatedAt: null },
   ]);
   assert.deepEqual(c, { refrescosObservados: 2, intervalosHoras: [24.5] });
+});
+
+test('el modo público cambia conteos por presencia y quita el total', () => {
+  const informe = {
+    llamadas: [{ ruta: 'POST /auth', http: 200 }],
+    item: { estado: 'UPDATED', fechas: { lastUpdatedAt: '2026-12-09T09:10:00Z' } },
+    cambiosDesdeLaEjecucionAnterior: { nuevos: 7, reemitidos: 0 },
+    resumen: resumir(porCuenta()),
+    forma: {},
+  };
+  const p = paraPublicar(informe);
+  const texto = JSON.stringify(p);
+
+  assert.equal(p.modo, 'publico');
+  assert.equal(p.resumen.transacciones, undefined);
+  assert.equal(p.resumen.hayTransacciones, true);
+  assert.equal(p.resumen.conClavePix, true);
+  assert.equal(p.resumen.pendientesConFactura, false);
+  assert.deepEqual(p.resumen.porEstado, { POSTED: true, PENDING: true });
+  assert.deepEqual(p.cambiosDesdeLaEjecucionAnterior, { nuevos: true, reemitidos: false });
+  assert.equal(p.item.fechas.lastUpdatedAt, '2026-12-09T09:10:00Z');
+  assert.ok(!/":\s*[1-9]\d*[,\n}]/.test(texto.replace(/"http":\s*\d+/g, '')), 'quedó algún conteo numérico');
 });

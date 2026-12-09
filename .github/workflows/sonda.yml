@@ -1,0 +1,68 @@
+# Fase 4: ejecuta la sonda de Meu Pluggy en GitHub, sin necesidad de un PC.
+#
+# Se lanza al subir cambios a la rama de la integración que toquen la sonda o
+# el archivo disparador. Lee las credenciales de los secretos del repositorio
+# (Settings → Secrets and variables → Actions): PLUGGY_CLIENT_ID,
+# PLUGGY_CLIENT_SECRET y PLUGGY_ITEM_ID.
+#
+# El repositorio es público: la sonda corre en modo público (SONDA_PUBLICO=1),
+# que no imprime ni guarda conteos, solo forma, enumeraciones y fechas del item.
+
+name: sonda-meu-pluggy
+
+on:
+  push:
+    branches: [claude/finc-nubank-integration-hpgcza]
+    paths:
+      - .github/workflows/sonda.yml
+      - pasarela/herramientas/sonda.js
+      - docs/banco/.disparar-sonda
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sonda
+  cancel-in-progress: false
+
+jobs:
+  sonda:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Comprobar secretos
+        env:
+          ID: ${{ secrets.PLUGGY_CLIENT_ID }}
+          SECRETO: ${{ secrets.PLUGGY_CLIENT_SECRET }}
+          ITEM: ${{ secrets.PLUGGY_ITEM_ID }}
+        run: |
+          faltan=""
+          [ -z "$ID" ] && faltan="$faltan PLUGGY_CLIENT_ID"
+          [ -z "$SECRETO" ] && faltan="$faltan PLUGGY_CLIENT_SECRET"
+          [ -z "$ITEM" ] && faltan="$faltan PLUGGY_ITEM_ID"
+          if [ -n "$faltan" ]; then
+            echo "::error::Faltan secretos del repositorio:$faltan"
+            exit 1
+          fi
+
+      - name: Ejecutar sonda (modo público)
+        env:
+          PLUGGY_CLIENT_ID: ${{ secrets.PLUGGY_CLIENT_ID }}
+          PLUGGY_CLIENT_SECRET: ${{ secrets.PLUGGY_CLIENT_SECRET }}
+          PLUGGY_ITEM_ID: ${{ secrets.PLUGGY_ITEM_ID }}
+          SONDA_PUBLICO: '1'
+        run: node pasarela/herramientas/sonda.js
+
+      - name: Guardar el resultado en la rama
+        run: |
+          git config user.name "sonda-finc"
+          git config user.email "sonda-finc@users.noreply.github.com"
+          git add docs/banco/forma-datos.json
+          if git diff --cached --quiet; then
+            echo "Sin cambios en la forma."
+          else
+            git commit -m "Sonda: forma de los datos de Meu Pluggy (modo público)"
+            git push
+          fi
