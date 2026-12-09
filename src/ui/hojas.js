@@ -1122,6 +1122,11 @@ export function seccionNubank({ banco, config, ajustes, urlPorDefecto }) {
       <button class="btn principal" data-accion="banco-sincronizar">Sincronizar ahora</button>
       ${banco.pendientes ? `<button class="btn" data-accion="banco-pendiente">Clasificar ${banco.pendientes}</button>` : ''}
       <button class="btn peligro" data-accion="banco-revocar">Revocar conexión</button>
+    </div>
+    <p style="font-size:13px;margin-top:10px">Si lo que apuntaste a mano este mes no cuadra con Nubank, rehaz el mes con lo que trae el banco. Se guarda una copia para deshacerlo.</p>
+    <div class="botones" style="margin-top:0">
+      <button class="btn" data-accion="banco-reconstruir">Reconstruir este mes con Nubank</button>
+      ${banco.copiaReconstruccion ? `<button class="btn" data-accion="banco-deshacer-reconstruccion">Deshacer la reconstrucción (${esc(fechaHora(banco.copiaReconstruccion.ts))})</button>` : ''}
     </div>`;
 
   const cuentas = config?.propios?.cuentas ?? [];
