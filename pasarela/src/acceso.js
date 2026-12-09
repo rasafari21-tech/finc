@@ -24,9 +24,15 @@ export function nuevoToken() {
   return aB64u(crypto.getRandomValues(new Uint8Array(32)));
 }
 
+/** Espacios al borde fuera y misma forma Unicode: lo que el teclado del iPhone no deja ver. */
+export function limpiarCodigo(texto) {
+  return String(texto ?? '').normalize('NFC').trim();
+}
+
 export async function codigoValido(recibido, esperado) {
-  if (!esperado || esperado.length < LONGITUD_MINIMA_CODIGO) return false;
-  return igualesSeguro(await sha256Hex(String(recibido ?? '')), await sha256Hex(esperado));
+  const e = limpiarCodigo(esperado);
+  if (e.length < LONGITUD_MINIMA_CODIGO) return false;
+  return igualesSeguro(await sha256Hex(limpiarCodigo(recibido)), await sha256Hex(e));
 }
 
 export async function tokenValido(peticion, dispositivo) {
