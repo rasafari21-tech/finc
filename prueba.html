@@ -1415,7 +1415,7 @@ const acciones = {
   },
 
   async 'banco-decidir'(el) {
-    await decidirPendiente({ accion: el.dataset.tipo });
+    await decidirPendiente({ accion: el.dataset.tipo, movementId: el.dataset.id || undefined });
   },
 
   async 'banco-categoria'(el) {
@@ -1846,7 +1846,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-const VERSION_APP = 'v21';
+const VERSION_APP = 'v22';
 
 let registroSW = null;
 let recargaPendiente = false;
@@ -4463,6 +4463,19 @@ function crearBanco(repo, comandos, reloj) {
     return movs.filter((m) => (m.origen ?? 'manual') === 'manual' && !m.externalRef && !enlazados.has(m.id));
   }
 
+  /**
+   * ¿Apuntaste a mano este mismo movimiento? Mismo tipo (gasto/ingreso), mismo
+   * importe y fecha a ±2 días, entre lo manual del mes abierto que aún no está
+   * enlazado con el banco. Nunca se decide solo: se pregunta.
+   */
+  async function candidatosManuales(mov, { excluir = [] } = {}) {
+    const tipo = mov.sentido === 'credito' ? 'ingreso' : 'gasto';
+    const dias = (a, b) => Math.abs(Date.parse(`${a}T12:00:00Z`) - Date.parse(`${b}T12:00:00Z`)) / 86_400_000;
+    return (await manualesLibres())
+      .filter((m) => m.tipo === tipo && m.importeCents === mov.importeCents && m.localDate && dias(m.localDate, mov.localDate) <= 2 && !excluir.includes(m.id))
+      .map((m) => ({ id: m.id, importeCents: m.importeCents, localDate: m.localDate, bucket: m.bucket ?? null, categoryId: m.categoryId ?? null, destinoId: m.destinoId ?? null, destinoTexto: m.destinoTexto ?? null, nota: m.nota ?? '' }));
+  }
+
   /** Posible duplicado: otro registro con la misma huella que ya entró al libro. */
   async function duplicadoDe(reg) {
     const todos = await repo.bancoTodos();
@@ -4547,11 +4560,21 @@ function crearBanco(repo, comandos, reloj) {
 
       case 'gasto':
       case 'ingreso':
-      case 'reembolso':
+      case 'reembolso': {
+        if (!reg.ignorarManual) {
+          const cand = await candidatosManuales(mov, { excluir: reg.manualesDescartados ?? [] });
+          if (cand.length) return anotar(reg, 'pendiente', 'POSIBLE_MANUAL', { clasificacion: c, candidatos: cand.map((x) => x.id), candidatosInfo: cand });
+        }
         return registrarEnLibro(reg, c, {});
+      }
 
-      default:
+      default: {
+        if (!reg.ignorarManual) {
+          const cand = await candidatosManuales(mov, { excluir: reg.manualesDescartados ?? [] });
+          if (cand.length) return anotar(reg, 'pendiente', 'POSIBLE_MANUAL', { clasificacion: c, candidatos: cand.map((x) => x.id), candidatosInfo: cand });
+        }
         return anotar(reg, 'pendiente', c.motivo ?? 'SIN_REGLA', { clasificacion: c });
+      }
     }
   }
 
@@ -4566,7 +4589,35 @@ function crearBanco(repo, comandos, reloj) {
       await repo.guardarBanco(hecho);
       resumen[hecho.estado] = (resumen[hecho.estado] ?? 0) + 1;
     }
+    const duplicados = await revisarImportadosContraManuales();
+    if (duplicados) resumen.duplicadoManual = duplicados;
     return resumen;
+  }
+
+  /**
+   * Revisión única de lo que ya entró al libro: si un importado coincide con
+   * algo que apuntaste a mano, se pregunta. Cubre lo importado antes de que
+   * existiera esta comprobación. Cada registro se revisa una sola vez.
+   */
+  async function revisarImportadosContraManuales() {
+    const abierto = await comandos.periodoActual();
+    let n = 0;
+    for (const reg of await repo.bancoPorEstado('contabilizado')) {
+      if (reg.revisadoManual || reg.decididoPor === 'usuario' || !reg.movementId) continue;
+      const libro = (await repo.movimientos({ periodId: abierto.id })).find((m) => m.id === reg.movementId);
+      if (!libro) {
+        await repo.guardarBanco({ ...reg, revisadoManual: true });
+        continue;
+      }
+      const cand = await candidatosManuales(reg.mov, { excluir: [reg.movementId, ...(reg.manualesDescartados ?? [])] });
+      if (cand.length) {
+        n += 1;
+        await repo.guardarBanco(anotar(reg, 'conflicto', 'DUPLICADO_DE_MANUAL', { candidatos: cand.map((x) => x.id), candidatosInfo: cand, revisadoManual: true }));
+      } else {
+        await repo.guardarBanco({ ...reg, revisadoManual: true });
+      }
+    }
+    return n;
   }
 
   // =======================================================================
@@ -4616,7 +4667,25 @@ function crearBanco(repo, comandos, reloj) {
     const mov = reg.mov;
     let hecho;
 
-    if (d.accion === 'mantener') {
+    if (d.accion === 'es-el-mismo') {
+      // Es lo que apuntaste a mano: tu apunte se queda y el del banco se enlaza.
+      if (!d.movementId || !(reg.candidatos ?? []).includes(d.movementId)) return { ok: false, codigo: 'SIN_CANDIDATO' };
+      if (reg.estado === 'conflicto' && reg.movementId) {
+        const r = await comandos.anularMovimiento(reg.movementId, { porEdicion: true });
+        if (!r.ok) return r;
+      }
+      hecho = anotar({ ...reg, candidatosInfo: null }, 'conciliado', 'ES_EL_MANUAL', { movementId: d.movementId, decididoPor: 'usuario' });
+    } else if (d.accion === 'son-distintos') {
+      // No es lo manual: si ya estaba en el libro se queda; si no, se clasifica.
+      const descartados = [...(reg.manualesDescartados ?? []), ...(reg.candidatos ?? [])];
+      hecho = reg.estado === 'conflicto' && reg.movementId
+        ? anotar({ ...reg, manualesDescartados: descartados, candidatosInfo: null }, 'contabilizado', 'DISTINTO_DEL_MANUAL', { revisadoManual: true })
+        : anotar({ ...reg, manualesDescartados: descartados, ignorarManual: true, candidatosInfo: null }, 'nuevo', 'DISTINTO_DEL_MANUAL');
+      await repo.guardarBanco(hecho);
+      if (hecho.estado === 'nuevo') await procesar();
+      await repo.agregarEvento({ tipo: 'BANCO_DECIDIDO', detalle: { accion: d.accion } });
+      return { ok: true, registro: await repo.bancoRegistro(reg.idExterno), regla: null, aplicadaA: 0 };
+    } else if (d.accion === 'mantener') {
       // Conflicto: tu versión en FINC se queda como está.
       hecho = anotar(reg, reg.movementId ? 'contabilizado' : 'descartado', 'MANTENIDO_POR_USUARIO', { decididoPor: 'usuario' });
     } else if (d.accion === 'usar-banco') {
@@ -6484,15 +6553,6 @@ function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco, versio
       )
       .join('')}
 
-    <h3>Las 18 reglas</h3>
-    <p style="font-size:12.5px">No se pueden desactivar. Si pudieras apagarlas, dejarían de servir justo el primer día difícil.</p>
-    <div class="lista">
-      ${REGLAS_NUCLEO.map(
-        (r) => `<div class="fila"><span class="t">${esc(r.mensaje)}</span><span class="v">${esc(r.id)}</span>
-          <span class="s">${esc(r.porque.slice(0, 90))}…</span></div>`,
-      ).join('')}
-    </div>
-
     <h3>Almacén</h3>
     <div class="lista">
       ${version ? `<div class="fila"><span class="t">Versión de la app</span><span class="v">${esc(version)}</span></div>` : ''}
@@ -6974,6 +7034,8 @@ function hojaIntro({ paso = 0, ingresoNormal = 0, pesos }) {
 
 const MOTIVOS = {
   SIN_REGLA: 'Ninguna regla lo reconoce con seguridad.',
+  POSIBLE_MANUAL: 'Se parece a algo que apuntaste a mano.',
+  DUPLICADO_DE_MANUAL: 'Ya entró desde el banco, pero se parece a algo que apuntaste a mano.',
   POSIBLE_DUPLICADO: 'Se parece mucho a otro que ya está en FINC.',
   ELEGIR_CAIXINHA: 'Nubank no dice a qué Caixinha fue.',
   VARIOS_CANDIDATOS: 'Hay varios aportes apuntados que encajan.',
@@ -7052,7 +7114,19 @@ function hojaPendiente({ reg, paso, bucket, destino, recordar, veredicto, quedan
 
   let cuerpo;
 
-  if (reg.estado === 'conflicto') {
+  if (reg.motivo === 'POSIBLE_MANUAL' || reg.motivo === 'DUPLICADO_DE_MANUAL') {
+    const descripcion = (m) => {
+      const donde = m.bucket ? `${ETIQUETAS[m.bucket] ?? m.bucket}${m.categoryId ? ` · ${CATEGORIAS[m.categoryId]?.nombre ?? ''}` : m.destinoTexto ? ` · ${m.destinoTexto}` : ''}` : 'Ingreso';
+      return `${formatear(m.importeCents)} · ${fechaCorta(m.localDate)} · ${donde}${m.nota ? ` · ${m.nota.slice(0, 30)}` : ''}`;
+    };
+    cuerpo = `
+      <p>¿Es el que apuntaste a mano?</p>
+      <div class="botones" style="margin-top:4px">
+        ${(reg.candidatosInfo ?? []).map((m) => `<button class="btn principal" data-accion="banco-decidir" data-tipo="es-el-mismo" data-id="${esc(m.id)}">Sí: ${esc(descripcion(m))}</button>`).join('')}
+        <button class="btn" data-accion="banco-decidir" data-tipo="son-distintos">No, son distintos</button>
+      </div>
+      <p style="font-size:12.5px">Si es el mismo, se queda tu apunte y no se cuenta dos veces.</p>`;
+  } else if (reg.estado === 'conflicto') {
     cuerpo = `
       <div class="botones" style="margin-top:4px">
         <button class="btn principal" data-accion="banco-decidir" data-tipo="mantener">Mantener lo mío</button>

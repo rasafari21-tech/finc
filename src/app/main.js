@@ -889,7 +889,7 @@ const acciones = {
   },
 
   async 'banco-decidir'(el) {
-    await decidirPendiente({ accion: el.dataset.tipo });
+    await decidirPendiente({ accion: el.dataset.tipo, movementId: el.dataset.id || undefined });
   },
 
   async 'banco-categoria'(el) {
@@ -1320,7 +1320,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-export const VERSION_APP = 'v21';
+export const VERSION_APP = 'v22';
 
 let registroSW = null;
 let recargaPendiente = false;
