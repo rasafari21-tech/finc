@@ -6,7 +6,7 @@
  * es la fuente de verdad y el dominio nunca sale del dispositivo.
  */
 
-const VERSION = 'v16';
+const VERSION = 'v17';
 const SHELL = `shell-${VERSION}`;
 const ASSETS = `assets-${VERSION}`;
 
@@ -15,7 +15,7 @@ const PRECARGA = [
   './index.html',
   './manifest.webmanifest',
   './estilos/app.css?v=10',
-  './src/app/main.js?v=12',
+  './src/app/main.js?v=13',
   './src/app/comandos.js',
   './src/app/banco.js',
   './src/app/pasarela.js',
@@ -64,8 +64,10 @@ self.addEventListener('install', (evento) => {
       Promise.all(PRECARGA.map((url) => cache.add(new Request(url, { cache: 'reload' })).catch(() => null))),
     ),
   );
-  // Sin skipWaiting(): el worker nuevo espera. Una recarga automatica mientras
-  // alguien teclea un importe destruye trabajo, y aqui el registro dura 3 s.
+  // Actualización automática: el worker nuevo toma el control en cuanto se
+  // instala. La recarga de la página NO es inmediata: main.js espera a que no
+  // haya un importe a medio teclear ni una hoja abierta, para no destruir trabajo.
+  self.skipWaiting();
 });
 
 self.addEventListener('activate', (evento) => {
