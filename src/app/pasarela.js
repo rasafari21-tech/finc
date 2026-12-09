@@ -10,6 +10,9 @@
 import { generarParDispositivo, descifrar } from '../datos/cifrado-banco.js';
 import { normalizarConfiguracion, configuracionPorDefecto } from '../dominio/banco/propios.js';
 
+/** Tu pasarela. No es secreta: sin el código de emparejar no da acceso a nada. */
+export const PASARELA_POR_DEFECTO = 'https://finc-pasarela.rasafari21.workers.dev';
+
 const LIMITE_PAGINA = 200;
 const MAX_PAGINAS = 200;
 

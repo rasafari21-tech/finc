@@ -137,3 +137,26 @@ test('emparejar: espacios al borde y forma Unicode no impiden coincidir', async 
   const otraMayuscula = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: 'Frase-de-emparejar-con-tilde-é-larga', clavePublica: par.publicaJwk } });
   assert.equal(otraMayuscula.status, 403);
 });
+
+test('código de un solo uso: vale 15 minutos tras el primer uso, después no; revocar no lo reactiva', async () => {
+  const env = entorno();
+  const par = await generarParDispositivo();
+  const real = Date.now;
+  try {
+    const t0 = real();
+    Date.now = () => t0;
+    assert.equal((await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: CODIGO, clavePublica: par.publicaJwk } })).status, 200);
+    Date.now = () => t0 + 10 * 60_000; // reintento dentro del margen
+    const r2 = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: CODIGO, clavePublica: par.publicaJwk } });
+    assert.equal(r2.status, 200);
+    const { token } = await r2.json();
+    Date.now = () => t0 + 16 * 60_000;
+    const r3 = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: CODIGO, clavePublica: par.publicaJwk } });
+    assert.equal(r3.status, 403);
+    assert.equal((await r3.json()).error, 'CODIGO_YA_USADO');
+    await pedir(env, 'POST', '/revocar', { token });
+    assert.equal((await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: CODIGO, clavePublica: par.publicaJwk } })).status, 403);
+  } finally {
+    Date.now = real;
+  }
+});

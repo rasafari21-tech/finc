@@ -14,12 +14,13 @@ import { crearAlmacen } from './almacen.js';
 import { crearProveedorPluggy } from './adaptadores/pluggy.js';
 import { cifrar, importarClavePublica } from './cifrado.js';
 import { ejecutarCiclo } from './sincronizar.js';
-import { codigoValido, tokenValido, nuevoToken, cabecerasCors } from './acceso.js';
+import { codigoValido, tokenValido, nuevoToken, cabecerasCors, limpiarCodigo } from './acceso.js';
 import { sha256Hex } from './proveedor.js';
 import { crearClasificador } from '../../src/dominio/banco/clasificar.js';
 import { obtenerVapid, decidirAvisos, avisar, enviarPush } from './push.js';
 
 const LIMITE_SYNC = 200;
+const MARGEN_CODIGO_MS = 15 * 60_000;
 const LIMITE_SYNC_MAX = 500;
 
 function proveedorDe(env) {
@@ -72,9 +73,20 @@ export async function atender(peticion, env) {
     } catch {
       return responder({ error: 'CLAVE_PUBLICA_INVALIDA' }, 400);
     }
+    // Código de un solo uso: tras emparejar con él, solo vale 15 minutos más
+    // (por si el primer intento se corta). Para otro iPhone hace falta un
+    // código nuevo y volver a desplegar. Sobrevive a /revocar.
+    const huellaCodigo = await sha256Hex(limpiarCodigo(cuerpo.codigo));
+    const usados = (await almacen.leerEstado('codigosUsados')) ?? {};
+    const primerUso = usados[huellaCodigo];
+    if (primerUso && Date.now() - primerUso > MARGEN_CODIGO_MS) {
+      await almacen.anotar('EMPAREJAR', 'CODIGO_YA_USADO');
+      return responder({ error: 'CODIGO_YA_USADO' }, 403);
+    }
     const token = nuevoToken();
     const { kty, crv, x, y } = cuerpo.clavePublica;
     await almacen.emparejar({ tokenHash: await sha256Hex(token), clavePublica: { kty, crv, x, y }, emparejadoEn: Date.now() });
+    if (!primerUso) await almacen.escribirEstado('codigosUsados', { ...usados, [huellaCodigo]: Date.now() });
     await almacen.anotar('EMPAREJAR', 'OK');
     return responder({ token });
   }

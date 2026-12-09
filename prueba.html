@@ -544,7 +544,7 @@ const { crearBoveda, haySubtle } = __req('src/datos/boveda.js');
 const { crearRepo } = __req('src/datos/repo.js');
 const { crearComandos } = __req('src/app/comandos.js');
 const { crearBanco } = __req('src/app/banco.js');
-const { crearPasarela } = __req('src/app/pasarela.js');
+const { crearPasarela, PASARELA_POR_DEFECTO } = __req('src/app/pasarela.js');
 const { relojReal } = __req('src/app/reloj.js');
 const { crearEstado, capturaVacia } = __req('src/app/estado.js');
 
@@ -868,7 +868,7 @@ function renderHoja(s) {
     case 'categorias':
       return hojaCategorias({ bucket: s.captura.bucket, modo: s.captura.modo });
     case 'ajustes':
-      return hojaAjustes({ ajustes: s.ajustes, estadisticas: h.estadisticas, boveda, banco: s.banco, configBanco: s.configBanco, version: VERSION_APP });
+      return hojaAjustes({ ajustes: s.ajustes, estadisticas: h.estadisticas, boveda, banco: s.banco, configBanco: s.configBanco, version: VERSION_APP, urlPorDefecto: PASARELA_POR_DEFECTO });
     case 'pendiente':
       return hojaPendiente({ ...h, ajustes: s.ajustes, quedan: s.banco?.pendientes ?? 1 });
     case 'fondos':
@@ -1507,7 +1507,7 @@ const acciones = {
     }
     const r = await pasarela.emparejar(url, codigo);
     if (!r.ok) {
-      const textos = { URL_INVALIDA: 'Esa dirección no parece la de tu pasarela (…workers.dev).', CODIGO_INVALIDO: 'El código no coincide con el de la pasarela.', SIN_RED: 'Sin conexión con la pasarela.' };
+      const textos = { URL_INVALIDA: 'Esa dirección no parece la de tu pasarela (…workers.dev).', CODIGO_INVALIDO: 'El código no coincide con el de la pasarela.', CODIGO_YA_USADO: 'Ese código ya se usó. Para emparejar de nuevo hace falta uno nuevo.', SIN_RED: 'Sin conexión con la pasarela.' };
       brindar(textos[r.codigo] ?? `No se pudo emparejar (${r.codigo}).`);
       return;
     }
@@ -1846,7 +1846,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-const VERSION_APP = 'v18';
+const VERSION_APP = 'v19';
 
 let registroSW = null;
 let recargaPendiente = false;
@@ -4793,6 +4793,9 @@ __m['src/app/pasarela.js'] = function (__e, __req) {
 const { generarParDispositivo, descifrar } = __req('src/datos/cifrado-banco.js');
 const { normalizarConfiguracion, configuracionPorDefecto } = __req('src/dominio/banco/propios.js');
 
+/** Tu pasarela. No es secreta: sin el código de emparejar no da acceso a nada. */
+const PASARELA_POR_DEFECTO = 'https://finc-pasarela.rasafari21.workers.dev';
+
 const LIMITE_PAGINA = 200;
 const MAX_PAGINAS = 200;
 
@@ -4983,6 +4986,7 @@ function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalThis.fet
 
   __e.normalizarUrl = normalizarUrl;
   __e.crearPasarela = crearPasarela;
+  __e.PASARELA_POR_DEFECTO = PASARELA_POR_DEFECTO;
   __e.ErrorPasarela = ErrorPasarela;
 };
 
@@ -6416,7 +6420,7 @@ function hojaCategorias({ bucket, modo }) {
 }
 
 /** Ajustes. */
-function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco, version }) {
+function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco, version, urlPorDefecto }) {
   const p = ajustes.pesos;
   const n = ajustes.notificaciones ?? {};
   const ing = ajustes.ingresoNormal ?? {};
@@ -6437,7 +6441,7 @@ function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco, versio
       <button class="btn principal" data-accion="guardar-ingreso-normal">Guardar ingreso normal</button>
     </div>
 
-    ${seccionNubank({ banco, config: configBanco, ajustes })}
+    ${seccionNubank({ banco, config: configBanco, ajustes, urlPorDefecto })}
 
     <h3>Reparto actual</h3>
     <div class="lista">
@@ -7138,14 +7142,14 @@ const ESTADO_CONEXION = {
 };
 
 /** Sección «Nubank» de Ajustes. */
-function seccionNubank({ banco, config, ajustes }) {
+function seccionNubank({ banco, config, ajustes, urlPorDefecto }) {
   if (!banco) return '';
   const c = banco.conexion ?? {};
 
   const emparejar = `
     <p style="font-size:13px">Conecta FINC con tu pasarela de Cloudflare para importar los movimientos de Nubank cada vez que Meu Pluggy los actualice. Tus datos llegan cifrados para este iPhone.</p>
     <div class="campo"><label for="pas-url">Dirección de la pasarela</label>
-      <input id="pas-url" type="url" data-campo="pasarelaUrl" placeholder="https://finc-pasarela.….workers.dev" autocomplete="off"></div>
+      <input id="pas-url" type="url" data-campo="pasarelaUrl" value="${esc(urlPorDefecto ?? '')}" placeholder="https://finc-pasarela.….workers.dev" autocomplete="off"></div>
     <div class="campo"><label for="pas-cod">Código de emparejar</label>
       <input id="pas-cod" type="password" data-campo="pasarelaCodigo" autocomplete="off"></div>
     <div class="botones" style="margin-top:0"><button class="btn principal" data-accion="banco-emparejar">Emparejar</button></div>`;
