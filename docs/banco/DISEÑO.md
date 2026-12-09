@@ -87,7 +87,7 @@ veces no cambia nada.
 | `POST /emparejar` | Registra la clave pública del dispositivo y devuelve el token de acceso. Solo con código de un solo uso. |
 | `POST /revocar` | Desconecta, vacía D1 y desempareja. |
 | `POST /push/suscribir` | Guarda la suscripción Web Push. |
-| cron (cada hora) | Lee solo el item (`lastUpdatedAt`, `status`). **Si cambió respecto a la última importación**, renueva la apiKey e importa las transacciones creadas o modificadas desde entonces. Si no cambió, no hace nada más. Comprueba también el estado y la caducidad del consentimiento. A las 07:00 America/Sao_Paulo (`0 10 * * *` UTC; Brasil no tiene horario de verano) envía el `RESUMEN_DIARIO`. |
+| cron (cada hora) | Con una apiKey vigente (se renueva antes de sus ~2 h), lee solo el item (`lastUpdatedAt`, `status`). **Si cambió respecto a la última importación**, importa las transacciones creadas o modificadas desde entonces. Si no cambió, no hace nada más. Comprueba también el estado y la caducidad del consentimiento. A las 07:00 America/Sao_Paulo (`0 10 * * *` UTC; Brasil no tiene horario de verano) envía el `RESUMEN_DIARIO`. |
 
 ### 3.3 Seguridad
 
