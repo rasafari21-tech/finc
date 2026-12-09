@@ -16,6 +16,7 @@ import { cifrar, importarClavePublica } from './cifrado.js';
 import { ejecutarCiclo } from './sincronizar.js';
 import { codigoValido, tokenValido, nuevoToken, cabecerasCors } from './acceso.js';
 import { sha256Hex } from './proveedor.js';
+import { crearClasificador } from '../../src/dominio/banco/clasificar.js';
 
 const LIMITE_SYNC = 200;
 const LIMITE_SYNC_MAX = 500;
@@ -34,9 +35,13 @@ function ciclo(env, opciones = {}) {
     proveedor: proveedorDe(env),
     cifrar,
     importarClave: importarClavePublica,
+    clasificadorDe: (config) => crearClasificador(config),
     ...opciones,
   });
 }
+
+/** Tamaño máximo de la configuración que sube la PWA (D12). */
+const MAX_CONFIG = 64 * 1024;
 
 function json(datos, estado, cors) {
   return new Response(JSON.stringify(datos), {
@@ -89,6 +94,7 @@ export async function atender(peticion, env) {
       proximoRefresco: c.proximoRefresco ?? null,
       consentimientoCaduca: c.consentimientoCaduca ?? null,
       errorCodigo: c.errorCodigo ?? null,
+      ultimaImportacion: c.ultimaImportacion ?? null,
       movimientos: await almacen.contar(),
       cursorMaximo: await almacen.seqActual(),
     });
@@ -99,6 +105,22 @@ export async function atender(peticion, env) {
     const pedido = Number.parseInt(url.searchParams.get('limite') ?? '', 10);
     const limite = Math.min(LIMITE_SYNC_MAX, pedido > 0 ? pedido : LIMITE_SYNC);
     return responder(await almacen.desde(desde, limite));
+  }
+
+  if (ruta === 'POST /config') {
+    // D12: reglas, cuentas propias, nómina y Caixinha. Sin importes. Sirve
+    // para que el aviso diga cuántos movimientos necesitan tu clasificación.
+    const texto = await peticion.text();
+    if (texto.length > MAX_CONFIG) return responder({ error: 'CONFIG_DEMASIADO_GRANDE' }, 413);
+    let config;
+    try {
+      config = JSON.parse(texto)?.config;
+    } catch {
+      return responder({ error: 'JSON_INVALIDO' }, 400);
+    }
+    if (!config || typeof config !== 'object') return responder({ error: 'SIN_CONFIG' }, 400);
+    await almacen.guardarConfigBanco(config);
+    return responder({ guardada: true });
   }
 
   if (ruta === 'POST /sincronizar') {

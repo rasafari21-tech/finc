@@ -1,0 +1,163 @@
+/**
+ * Cliente de la pasarela en la PWA (Fase 7c).
+ *
+ * Empareja el iPhone, baja los movimientos por cursor, los descifra AQUÍ con la
+ * clave privada del dispositivo (que nunca sale del teléfono) y se los pasa a
+ * la bandeja. El cursor solo avanza cuando la página ya está guardada: si la
+ * red se corta a mitad, la siguiente vez sigue donde quedó, sin duplicar.
+ */
+
+import { generarParDispositivo, descifrar } from '../datos/cifrado-banco.js';
+import { normalizarConfiguracion, configuracionPorDefecto } from '../dominio/banco/propios.js';
+
+const LIMITE_PAGINA = 200;
+const MAX_PAGINAS = 200;
+
+export class ErrorPasarela extends Error {
+  constructor(codigo, http = null) {
+    super(codigo);
+    this.codigo = codigo;
+    this.http = http;
+  }
+}
+
+/**
+ * @param {Object} deps
+ * @param {Object} deps.repo
+ * @param {ReturnType<import('./banco.js').crearBanco>} deps.banco
+ * @param {Object} deps.reloj
+ * @param {typeof fetch} [deps.fetch]
+ */
+export function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalThis.fetch(...a) }) {
+  async function datos() {
+    return (await repo.estadoBanco()).pasarela ?? null;
+  }
+
+  async function pedir(ruta, { metodo = 'GET', cuerpo, token } = {}) {
+    const p = await datos();
+    const base = (p?.url ?? '').replace(/\/+$/, '');
+    if (!base) throw new ErrorPasarela('SIN_PASARELA');
+    const headers = {};
+    if (cuerpo !== undefined) headers['Content-Type'] = 'application/json';
+    const t = token ?? p?.token;
+    if (t) headers.Authorization = `Bearer ${t}`;
+    let res;
+    try {
+      res = await f(`${base}${ruta}`, { method: metodo, headers, body: cuerpo !== undefined ? JSON.stringify(cuerpo) : undefined });
+    } catch {
+      throw new ErrorPasarela('SIN_RED');
+    }
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ErrorPasarela(json?.error ?? `HTTP_${res.status}`, res.status);
+    return json;
+  }
+
+  const pasarela = {
+    async emparejada() {
+      const p = await datos();
+      return Boolean(p?.url && p?.token && (await repo.dispositivoBanco())?.privada);
+    },
+
+    /**
+     * Empareja este iPhone con tu pasarela.
+     * @param {string} url     https://finc-pasarela.<tu-cuenta>.workers.dev
+     * @param {string} codigo  el CODIGO_EMPAREJAR que pusiste en Cloudflare
+     */
+    async emparejar(url, codigo) {
+      const limpia = String(url ?? '').trim().replace(/\/+$/, '');
+      if (!/^https:\/\/[^\s/]+/.test(limpia) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(limpia)) {
+        return { ok: false, codigo: 'URL_INVALIDA' };
+      }
+      // La privada se crea NO exportable: ni FINC puede leerla en bruto.
+      const par = await generarParDispositivo({ extraible: false });
+      await repo.guardarEstadoBanco({ pasarela: { url: limpia, token: null } });
+      let r;
+      try {
+        r = await pedir('/emparejar', { metodo: 'POST', cuerpo: { codigo, clavePublica: par.publicaJwk } });
+      } catch (e) {
+        await repo.guardarEstadoBanco({ pasarela: null });
+        return { ok: false, codigo: e.codigo ?? 'ERROR' };
+      }
+      await repo.guardarDispositivoBanco({ privada: par.privada, publicaJwk: par.publicaJwk, emparejadoEn: reloj.ahora() });
+      await repo.guardarEstadoBanco({ pasarela: { url: limpia, token: r.token, emparejadaEn: reloj.ahora() }, cursor: 0 });
+      await banco.importarDesde();
+      await pasarela.subirConfig().catch(() => null);
+      await repo.agregarEvento({ tipo: 'BANCO_EMPAREJADO' });
+      return { ok: true };
+    },
+
+    /** D12: sube reglas, cuentas propias, nómina y Caixinha. Sin importes. */
+    async subirConfig() {
+      const e = await repo.estadoBanco();
+      const config = normalizarConfiguracion(e.config ?? configuracionPorDefecto());
+      await pedir('/config', { metodo: 'POST', cuerpo: { config: { ...config, importarDesde: e.importarDesde ?? null } } });
+      return { ok: true };
+    },
+
+    /** Estado de la conexión con Nubank según la pasarela. */
+    async estado() {
+      const r = await pedir('/estado');
+      await repo.guardarEstadoBanco({ conexion: r });
+      return r;
+    },
+
+    /**
+     * Sincroniza: estado → páginas cifradas → descifrar → bandeja → libro.
+     * @param {{ forzar?: boolean }} op  forzar = pedir a la pasarela que relea Pluggy ya
+     */
+    async sincronizar({ forzar = false } = {}) {
+      if (!(await pasarela.emparejada())) return { ok: false, codigo: 'NO_EMPAREJADO' };
+      const { privada } = await repo.dispositivoBanco();
+      try {
+        if (forzar) await pedir('/sincronizar', { metodo: 'POST' });
+        await pasarela.estado();
+
+        let cursor = (await repo.estadoBanco()).cursor ?? 0;
+        let recibidos = 0;
+        for (let i = 0; i < MAX_PAGINAS; i++) {
+          const pagina = await pedir(`/sync?desde=${cursor}&limite=${LIMITE_PAGINA}`);
+          const entradas = [];
+          for (const m of pagina.movimientos ?? []) {
+            if (m.eliminado) {
+              entradas.push({ seq: m.seq, idExterno: m.idExterno, eliminado: true, mov: null });
+              continue;
+            }
+            const mov = JSON.parse(await descifrar(m.cuerpo, privada, m.idExterno));
+            if (mov.idExterno !== m.idExterno) throw new ErrorPasarela('SOBRE_CAMBIADO');
+            entradas.push({ seq: m.seq, idExterno: m.idExterno, eliminado: false, mov });
+          }
+          await banco.recibir(entradas);
+          recibidos += entradas.length;
+          cursor = pagina.cursor ?? cursor;
+          await repo.guardarEstadoBanco({ cursor });
+          if (!pagina.hayMas) break;
+        }
+
+        const procesados = await banco.procesar();
+        await repo.guardarEstadoBanco({ ultimaSyncOk: reloj.ahora(), ultimoError: null });
+        return { ok: true, recibidos, procesados, pendientes: (await banco.pendientes()).length };
+      } catch (e) {
+        const codigo = e?.codigo ?? 'ERROR';
+        await repo.guardarEstadoBanco({ ultimoError: { codigo, ts: reloj.ahora() } });
+        // Token rechazado: la pasarela se reemparejó o se revocó.
+        if (e?.http === 401) await repo.guardarEstadoBanco({ pasarela: { ...(await datos()), token: null } });
+        return { ok: false, codigo };
+      }
+    },
+
+    /** Revoca: la pasarela vacía su D1 y este iPhone olvida la clave. El libro no se toca. */
+    async revocar() {
+      try {
+        await pedir('/revocar', { metodo: 'POST' });
+      } catch (e) {
+        if (e?.codigo !== 'NO_AUTORIZADO' && e?.codigo !== 'SIN_PASARELA') return { ok: false, codigo: e?.codigo ?? 'ERROR' };
+      }
+      await repo.borrarDispositivoBanco();
+      await repo.guardarEstadoBanco({ pasarela: null, cursor: 0, conexion: null });
+      await repo.agregarEvento({ tipo: 'BANCO_REVOCADO' });
+      return { ok: true };
+    },
+  };
+
+  return pasarela;
+}

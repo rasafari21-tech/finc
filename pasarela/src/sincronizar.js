@@ -36,8 +36,11 @@ export async function firmaDe(mov) {
  * @param {(jwk: Object) => Promise<CryptoKey>} deps.importarClave
  * @param {number} [deps.ahora]
  * @param {boolean} [deps.forzar] importar aunque el refresco no haya cambiado
+ * @param {(config: Object) => {clasificar: Function}} [deps.clasificadorDe]
+ *        D12: con la configuración que subió la PWA, cuenta cuántos de los
+ *        nuevos necesitan tu decisión. Sin configuración, no cuenta.
  */
-export async function ejecutarCiclo({ almacen, proveedor, cifrar, importarClave, ahora = Date.now(), forzar = false }) {
+export async function ejecutarCiclo({ almacen, proveedor, cifrar, importarClave, ahora = Date.now(), forzar = false, clasificadorDe = null }) {
   const dispositivo = await almacen.dispositivo();
   if (!dispositivo) {
     // Sin dispositivo no hay a quién cifrar: no se guarda nada. Los datos siguen
@@ -87,6 +90,9 @@ export async function ejecutarCiclo({ almacen, proveedor, cifrar, importarClave,
 
   const clave = await importarClave(dispositivo.clavePublica);
   const indice = await almacen.indice();
+  const config = clasificadorDe ? await almacen.configBanco() : null;
+  const clasificador = config ? clasificadorDe(config) : null;
+  let porDecidir = 0;
   const cambios = [];
   const vistos = new Set();
   let invalidos = 0;
@@ -106,7 +112,15 @@ export async function ejecutarCiclo({ almacen, proveedor, cifrar, importarClave,
     if (previo && previo.firma === firma && previo.eliminado === 0) continue;
 
     if (previo) actualizados += 1;
-    else nuevos += 1;
+    else {
+      nuevos += 1;
+      // Lo anterior al inicio de la importación no se pregunta (D13).
+      const desde = config?.importarDesde ?? null;
+      if (clasificador && (!desde || mov.localDate >= desde)) {
+        const accion = clasificador.clasificar(mov).accion;
+        if (accion === 'pendiente' || accion === 'aporte') porDecidir += 1;
+      }
+    }
     cambios.push({
       idExterno: mov.idExterno,
       firma,
@@ -156,11 +170,12 @@ export async function ejecutarCiclo({ almacen, proveedor, cifrar, importarClave,
     ultimoRefrescoImportado: estado.ultimoRefresco,
     ultimaSyncOk: ahora,
     errorCodigo: null,
+    ultimaImportacion: { ts: ahora, nuevos, porDecidir: clasificador ? porDecidir : null, avisado: false },
   });
   await almacen.anotar('IMPORTACION', descargaSospechosa ? 'DESCARGA_SOSPECHOSA' : 'OK', cambios.length, ahora);
   if (invalidos) await almacen.anotar('INVALIDOS', 'CONTRATO', invalidos, ahora);
 
-  return { resultado: 'IMPORTADO', nuevos, actualizados, eliminados, invalidos, descargaSospechosa, seq };
+  return { resultado: 'IMPORTADO', nuevos, actualizados, eliminados, invalidos, descargaSospechosa, seq, porDecidir: clasificador ? porDecidir : null };
 }
 
 async function fallo(almacen, e, ahora) {

@@ -672,6 +672,12 @@ export function crearComandos(repo, reloj) {
       await repo.vaciar();
       await repo.importar(datos);
 
+      // La clave privada del iPhone no es exportable: en una copia llega vacía.
+      // Tras restaurar hay que volver a emparejar con la pasarela.
+      await repo.borrarDispositivoBanco();
+      const banco = await repo.estadoBanco();
+      if (banco.pasarela) await repo.guardarEstadoBanco({ pasarela: { ...banco.pasarela, token: null }, cursor: 0 });
+
       // Los totales se rehacen desde los movimientos: si la copia venia de una
       // version anterior, el recalculo la deja coherente con el motor de hoy.
       for (const p of await repo.periodos()) {

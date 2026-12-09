@@ -9,6 +9,7 @@
 const CLAVE_SEQ = 'seq';
 const CLAVE_DISPOSITIVO = 'dispositivo';
 const CLAVE_CONEXION = 'conexion';
+const CLAVE_CONFIG = 'configBanco';
 const TROZO = 100;
 
 export function crearAlmacen(db) {
@@ -44,6 +45,14 @@ export function crearAlmacen(db) {
     /** Revocar: sin dispositivo, sin movimientos, sin estado de conexión. */
     async vaciar() {
       await db.batch([db.prepare('DELETE FROM movimientos'), db.prepare('DELETE FROM estado')]);
+    },
+
+    // --- configuración bancaria (D12) --------------------------------------
+
+    configBanco: () => leer(CLAVE_CONFIG),
+
+    async guardarConfigBanco(config) {
+      await escribir(CLAVE_CONFIG, config).run();
     },
 
     // --- conexión ---------------------------------------------------------
