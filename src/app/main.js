@@ -13,6 +13,8 @@ import { crearMotor } from '../datos/motor-idb.js';
 import { crearBoveda, haySubtle } from '../datos/boveda.js';
 import { crearRepo } from '../datos/repo.js';
 import { crearComandos } from './comandos.js';
+import { crearBanco } from './banco.js';
+import { crearPasarela } from './pasarela.js';
 import { relojReal } from './reloj.js';
 import { crearEstado, capturaVacia } from './estado.js';
 
@@ -24,12 +26,12 @@ import { previoDeSeleccion, limpiarSeleccion } from '../dominio/informales.js';
 
 import {
   cabecera, panelTechos, teclado, fichasBucket, fichasIngreso,
-  visor, avisoDiagnostico, avisoSobrante, esc,
+  visor, avisoDiagnostico, avisoSobrante, avisosBanco, TEXTO_ERROR, esc,
 } from '../ui/componentes.js';
 import {
   hojaRechazo, hojaDetalleTecho, hojaInforme, hojaDiagnostico, hojaCategorias,
   hojaAjustes, hojaFondos, hojaAlta, hojaDestinos, hojaSobrante,
-  hojaMovimiento, hojaImportar, hojaDetalles, hojaHistorial, hojaIntro,
+  hojaMovimiento, hojaImportar, hojaDetalles, hojaHistorial, hojaIntro, hojaPendiente, recordarPor,
 } from '../ui/hojas.js';
 
 const raiz = document.getElementById('app');
@@ -46,6 +48,8 @@ const estado = crearEstado({
 
 let repo;
 let comandos;
+let banco;
+let pasarela;
 let boveda;
 let reloj;
 let temporizadorBrindis = null;
@@ -66,10 +70,13 @@ async function arrancar() {
   boveda.abrirEnClaro(haySubtle() ? 'SIN_PIN' : 'SIN_CRYPTO');
 
   comandos = crearComandos(repo, reloj);
+  banco = crearBanco(repo, comandos, reloj);
+  pasarela = crearPasarela({ repo, banco, reloj });
   const arranque = await comandos.arrancar();
   const instantanea = await comandos.instantanea();
 
   estado.set({ cargando: false, ...instantanea });
+  await cargarBanco();
 
   if (arranque.necesitaAlta) {
     abrirHoja({ tipo: 'alta' });
@@ -80,14 +87,100 @@ async function arrancar() {
 
   document.addEventListener('visibilitychange', () => {
     // Al volver a primer plano puede haber cruzado la medianoche del dia 1.
-    if (!document.hidden) refrescar();
+    if (!document.hidden) refrescar().then(() => sincronizarBanco());
   });
+
+  // Sin bloquear la apertura: los movimientos del banco llegan detrás.
+  sincronizarBanco();
+}
+
+// =========================================================================
+// Importación bancaria
+// =========================================================================
+
+const ESPERA_SYNC_AUTO_MS = 10 * 60_000;
+let syncEnCurso = null;
+let ultimaSyncAuto = 0;
+
+async function cargarBanco() {
+  if (!banco) return;
+  estado.set({ banco: await banco.resumen(), configBanco: await banco.config.leer() });
+}
+
+/**
+ * Sincroniza con la pasarela. Automática al abrir y al volver a primer plano
+ * (como mucho cada 10 minutos); forzada desde Ajustes.
+ *
+ * Si aparecen movimientos que necesitan tu decisión, FINC te pregunta por el
+ * primero sin esperar a que lo busques.
+ */
+async function sincronizarBanco({ forzar = false } = {}) {
+  if (!pasarela || !(await pasarela.emparejada())) return null;
+  if (!forzar && Date.now() - ultimaSyncAuto < ESPERA_SYNC_AUTO_MS) return null;
+  if (syncEnCurso) return syncEnCurso;
+  ultimaSyncAuto = Date.now();
+  const antes = estado.get().banco?.pendientes ?? 0;
+  syncEnCurso = (async () => {
+    try {
+      const r = await pasarela.sincronizar({ forzar });
+      await refrescar();
+      const ahora = estado.get().banco?.pendientes ?? 0;
+      if (r.ok && ahora > antes && !estado.get().hoja) await abrirPendiente();
+      return r;
+    } finally {
+      syncEnCurso = null;
+    }
+  })();
+  return syncEnCurso;
+}
+
+async function abrirPendiente(extra = {}) {
+  const [primero] = await banco.pendientes();
+  if (!primero) {
+    cerrarHoja();
+    return;
+  }
+  abrirHoja({ tipo: 'pendiente', reg: primero, recordar: false, ...extra });
+}
+
+/** Aplica tu decisión al pendiente abierto y pasa al siguiente. */
+async function decidirPendiente(decision) {
+  const h = estado.get().hoja;
+  if (h?.tipo !== 'pendiente') return;
+  const rec = h.recordar ? recordarPor(h.reg.mov).por : null;
+  const r = await banco.resolver(h.reg.idExterno, { ...decision, recordar: rec ?? undefined });
+  if (!r.ok) {
+    if (r.veredicto) {
+      estado.set({ hoja: { ...h, paso: null, veredicto: r.veredicto, decisionPrevia: decision } });
+      return;
+    }
+    brindar(r.faltaDestino ? 'Falta elegir a dónde va.' : 'No se pudo guardar.');
+    return;
+  }
+  await refrescar();
+  if (r.regla) brindar(r.aplicadaA ? `Recordado. Se aplicó también a ${r.aplicadaA} más.` : 'Recordado para la próxima.');
+  const [siguiente] = await banco.pendientes();
+  if (siguiente) abrirHoja({ tipo: 'pendiente', reg: siguiente, recordar: false });
+  else {
+    cerrarHoja();
+    brindar('Todo clasificado.');
+  }
+  if (r.regla) pasarela.subirConfig().catch(() => null);
+}
+
+/** Tras cambiar la configuración bancaria: repintar Ajustes y avisar a la pasarela (D12). */
+async function despuesDeConfig(texto) {
+  await cargarBanco();
+  abrirHoja({ tipo: 'ajustes', estadisticas: await repo.estadisticas() });
+  if (texto) brindar(texto);
+  if (await pasarela.emparejada()) pasarela.subirConfig().catch(() => null);
 }
 
 async function refrescar() {
   const cierres = await comandos.asegurarPeriodos();
   const instantanea = await comandos.instantanea();
   estado.set(instantanea);
+  await cargarBanco();
 
   // La compactacion va DESPUES del cierre y sin bloquear el render: el cierre
   // tiene que terminar en milisegundos, comprimir dos años de historia no.
@@ -153,6 +246,7 @@ function render(s) {
     ${cabecera(s.periodo, s)}
 
     <div class="zona-lectura">
+      ${avisosBanco(s.banco)}
       ${avisoDiagnostico(s.diagnostico)}
       ${avisoSobrante(s)}
       ${panelTechos(s.periodo, s.fecha)}
@@ -237,7 +331,9 @@ function renderHoja(s) {
     case 'categorias':
       return hojaCategorias({ bucket: s.captura.bucket, modo: s.captura.modo });
     case 'ajustes':
-      return hojaAjustes({ ajustes: s.ajustes, estadisticas: h.estadisticas, boveda });
+      return hojaAjustes({ ajustes: s.ajustes, estadisticas: h.estadisticas, boveda, banco: s.banco, configBanco: s.configBanco });
+    case 'pendiente':
+      return hojaPendiente({ ...h, ajustes: s.ajustes, quedan: s.banco?.pendientes ?? 1 });
     case 'fondos':
       return hojaFondos(h);
     default:
@@ -755,6 +851,126 @@ const acciones = {
     await repo.guardarAjustes({ ...ajustes, notificaciones: n });
     await refrescar();
     abrirHoja({ tipo: 'ajustes', estadisticas: await repo.estadisticas() });
+  },
+
+  // --- importación bancaria ------------------------------------------
+  async 'banco-pendiente'() {
+    await abrirPendiente();
+  },
+
+  'banco-paso'(el, s) {
+    estado.set({ hoja: { ...s.hoja, paso: el.dataset.paso, bucket: el.dataset.bucket ?? s.hoja.bucket, destino: null, veredicto: null } });
+  },
+
+  'banco-recordar'(_el, s) {
+    estado.set({ hoja: { ...s.hoja, recordar: !s.hoja.recordar } });
+  },
+
+  async 'banco-decidir'(el) {
+    await decidirPendiente({ accion: el.dataset.tipo });
+  },
+
+  async 'banco-categoria'(el) {
+    await decidirPendiente({ accion: 'gasto', bucket: el.dataset.bucket, categoryId: el.dataset.cat });
+  },
+
+  async 'banco-destino'(el, s) {
+    const bucket = el.dataset.bucket;
+    const destino = destinosDe(s.ajustes, bucket).find((d) => d.id === el.dataset.destino);
+    if (destino?.pideTexto) {
+      estado.set({ hoja: { ...s.hoja, destino: destino.id } });
+      setTimeout(() => capaHojas.querySelector('[data-campo="bancoTexto"]')?.focus(), 60);
+      return;
+    }
+    await decidirPendiente({ accion: 'gasto', bucket, destinoId: el.dataset.destino });
+  },
+
+  async 'banco-destino-texto'(el) {
+    const texto = capaHojas.querySelector('[data-campo="bancoTexto"]')?.value?.trim() ?? '';
+    if (!texto) {
+      capaHojas.querySelector('.campo')?.classList.add('error');
+      return;
+    }
+    await decidirPendiente({ accion: 'gasto', bucket: el.dataset.bucket, destinoId: el.dataset.destino, destinoTexto: texto });
+  },
+
+  async 'banco-ingreso'(el) {
+    await decidirPendiente({ accion: 'ingreso', categoryId: el.dataset.cat });
+  },
+
+  async 'banco-caixinha'(el) {
+    await decidirPendiente({ accion: 'caixinha', bucket: el.dataset.bucket, destinoId: el.dataset.destino });
+  },
+
+  /** Aceptar lo que pide una regla núcleo (FORCE) o confirmar el importe (CONFIRMAR). */
+  async 'banco-aceptar-regla'(_el, s) {
+    const h = s.hoja;
+    const v = h.veredicto ?? h.reg.veredicto;
+    const c = h.reg.clasificacion ?? {};
+    const previa = h.decisionPrevia ?? { accion: 'gasto', bucket: c.bucket, categoryId: c.categoryId, destinoId: c.destinoId };
+    await decidirPendiente({ ...previa, aceptaForzado: v?.tipo === 'FORCE', confirmado: v?.tipo === 'CONFIRMAR' || previa.confirmado });
+  },
+
+  async 'banco-sincronizar'() {
+    estado.set({ banda: { clase: 'ambar', texto: 'Sincronizando con Nubank…' } });
+    const r = await sincronizarBanco({ forzar: true });
+    estado.set({ banda: null });
+    if (!r) return;
+    if (!r.ok) brindar(TEXTO_ERROR[r.codigo] ?? `No se pudo sincronizar (${r.codigo}).`);
+    else brindar(r.recibidos ? `${r.recibidos} movimiento${r.recibidos === 1 ? '' : 's'} de Nubank.` : 'Nubank: nada nuevo.');
+    if (estado.get().hoja?.tipo === 'ajustes') abrirHoja({ tipo: 'ajustes', estadisticas: await repo.estadisticas() });
+  },
+
+  async 'banco-emparejar'() {
+    const url = capaHojas.querySelector('[data-campo="pasarelaUrl"]')?.value ?? '';
+    const codigo = capaHojas.querySelector('[data-campo="pasarelaCodigo"]')?.value ?? '';
+    const r = await pasarela.emparejar(url, codigo);
+    if (!r.ok) {
+      const textos = { URL_INVALIDA: 'La dirección debe empezar por https://', CODIGO_INVALIDO: 'El código no coincide con el de la pasarela.', SIN_RED: 'Sin conexión con la pasarela.' };
+      brindar(textos[r.codigo] ?? `No se pudo emparejar (${r.codigo}).`);
+      return;
+    }
+    brindar('iPhone emparejado. Trayendo movimientos…');
+    await cargarBanco();
+    abrirHoja({ tipo: 'ajustes', estadisticas: await repo.estadisticas() });
+    await sincronizarBanco({ forzar: true });
+  },
+
+  async 'banco-revocar'() {
+    if (!confirm('Se desconecta Nubank: la pasarela borra lo que guardaba y este iPhone olvida su clave. Lo que ya está en FINC se queda. ¿Seguro?')) return;
+    const r = await pasarela.revocar();
+    brindar(r.ok ? 'Conexión revocada. Recuerda revocar también el acceso en meu.pluggy.ai.' : `No se pudo revocar (${r.codigo}).`);
+    await cargarBanco();
+    abrirHoja({ tipo: 'ajustes', estadisticas: await repo.estadisticas() });
+  },
+
+  async 'banco-agregar-cuenta'() {
+    const valor = (c) => capaHojas.querySelector(`[data-campo="${c}"]`)?.value?.trim() ?? '';
+    const elegido = valor('cpBanco');
+    const ispb = elegido === 'otro' ? valor('cpIspb') : elegido;
+    const titular = valor('cpTitular');
+    const cuenta = valor('cpCuenta');
+    if (!ispb || (!titular && !cuenta)) {
+      brindar('Pon el banco y, además, el titular o el número de cuenta.');
+      return;
+    }
+    await banco.config.agregarCuenta({ banco: ispb, titular, cuenta, alias: titular || null });
+    await despuesDeConfig('Cuenta propia añadida.');
+  },
+
+  async 'banco-quitar-cuenta'(el) {
+    await banco.config.quitarCuenta(Number(el.dataset.indice));
+    await despuesDeConfig('Cuenta quitada.');
+  },
+
+  async 'banco-caixinha-alternar'(el) {
+    await banco.config.alternarCaixinha(el.dataset.bucket, el.dataset.destino);
+    await despuesDeConfig();
+  },
+
+  async 'banco-quitar-regla'(el) {
+    await banco.config.quitarRegla(el.dataset.id);
+    await despuesDeConfig('Regla quitada.');
   },
 
   async exportar() {

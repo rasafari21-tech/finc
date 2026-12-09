@@ -390,3 +390,49 @@ test('un mes importado deja techos y totales idénticos al mismo mes tecleado a 
   const rb = await importado.comandos.recalcularPeriodo(b.id);
   assert.deepEqual(rb.totales, ra.totales);
 });
+
+// =========================================================================
+// Conflictos y configuración desde Ajustes
+// =========================================================================
+
+test('conflicto: «mantener lo mío» deja el libro como estaba', async () => {
+  const { banco, comandos, repo, importar } = await montar();
+  const m = supermercado({ importeCents: u(50) });
+  await importar(m);
+  const reg = await repo.bancoRegistro(m.idExterno);
+  await comandos.editarMovimiento(reg.movementId, { importeCents: u(45), confirmado: true });
+  await banco.recibir([entrada({ ...m, importeCents: u(52) }, 2)]);
+  await banco.resolver(m.idExterno, { accion: 'mantener' });
+  assert.equal((await repo.bancoRegistro(m.idExterno)).estado, 'contabilizado');
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(45));
+});
+
+test('conflicto: «usar lo del banco» aplica su importe', async () => {
+  const { banco, comandos, repo, importar } = await montar();
+  const m = supermercado({ importeCents: u(50) });
+  await importar(m);
+  const reg = await repo.bancoRegistro(m.idExterno);
+  await comandos.editarMovimiento(reg.movementId, { importeCents: u(45), confirmado: true });
+  await banco.recibir([entrada({ ...m, importeCents: u(52) }, 2)]);
+  const r = await banco.resolver(m.idExterno, { accion: 'usar-banco' });
+  assert.equal(r.ok, true);
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(52));
+});
+
+test('Ajustes: habilitar una cuenta propia cambia la clasificación de lo que llegue', async () => {
+  const { banco, importar, repo } = await montar();
+  await banco.config.agregarCuenta({ banco: ISPB_OTRO, titular: 'Amigo' });
+  const m = pixAmigo();
+  await importar(m);
+  assert.equal((await repo.bancoRegistro(m.idExterno)).estado, 'interno');
+  await banco.config.quitarCuenta(0);
+  assert.deepEqual((await banco.config.leer()).propios.cuentas, []);
+});
+
+test('Ajustes: quitar Plan de hotel de Caixinha lo saca de las opciones del aporte', async () => {
+  const { banco, importar } = await montar();
+  await banco.config.alternarCaixinha('RECOMPENSAS', 'plan-hotel');
+  await importar(aporte(10));
+  const [p] = await banco.pendientes();
+  assert.deepEqual(p.opciones.map((o) => o.bucket), ['INVERSION', 'RESERVA']);
+});

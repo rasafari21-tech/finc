@@ -6,7 +6,7 @@
  * es la fuente de verdad y el dominio nunca sale del dispositivo.
  */
 
-const VERSION = 'v12';
+const VERSION = 'v13';
 const SHELL = `shell-${VERSION}`;
 const ASSETS = `assets-${VERSION}`;
 
@@ -14,9 +14,11 @@ const PRECARGA = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './estilos/app.css?v=9',
-  './src/app/main.js?v=8',
+  './estilos/app.css?v=10',
+  './src/app/main.js?v=9',
   './src/app/comandos.js',
+  './src/app/banco.js',
+  './src/app/pasarela.js',
   './src/app/estado.js',
   './src/app/reloj.js',
   './src/datos/esquema.js',
@@ -24,6 +26,7 @@ const PRECARGA = [
   './src/datos/motor-memoria.js',
   './src/datos/boveda.js',
   './src/datos/repo.js',
+  './src/datos/cifrado-banco.js',
   './src/dominio/dinero.js',
   './src/dominio/buckets.js',
   './src/dominio/reparto.js',
@@ -39,6 +42,11 @@ const PRECARGA = [
   './src/dominio/informales.js',
   './src/dominio/destinos.js',
   './src/dominio/sobrante.js',
+  './src/dominio/banco/clasificar.js',
+  './src/dominio/banco/propios.js',
+  './src/dominio/banco/reglas-banco.js',
+  './src/dominio/banco/cnae.js',
+  './src/dominio/banco/reposiciones.js',
   './src/ui/componentes.js',
   './src/ui/hojas.js',
   './iconos/icono-180.png?v=2',

@@ -358,7 +358,24 @@ export function crearBanco(repo, comandos, reloj) {
     const mov = reg.mov;
     let hecho;
 
-    if (d.accion === 'interno' || d.accion === 'liquidacion' || d.accion === 'descartar') {
+    if (d.accion === 'mantener') {
+      // Conflicto: tu versión en FINC se queda como está.
+      hecho = anotar(reg, reg.movementId ? 'contabilizado' : 'descartado', 'MANTENIDO_POR_USUARIO', { decididoPor: 'usuario' });
+    } else if (d.accion === 'usar-banco') {
+      // Conflicto: aplicar lo que dice el banco.
+      if (reg.motivo?.startsWith('ELIMINADO') && reg.movementId) {
+        const r = await comandos.anularMovimiento(reg.movementId, { porEdicion: true });
+        if (!r.ok) return r;
+        hecho = anotar({ ...reg, movementId: null }, 'eliminado', 'ELIMINADO_POR_USUARIO', { decididoPor: 'usuario' });
+      } else if (reg.movementId) {
+        const r = await comandos.editarMovimiento(reg.movementId, { importeCents: mov.importeCents, confirmado: true });
+        if (!r.ok) return r;
+        const tras = await repo.bancoRegistro(reg.idExterno);
+        hecho = anotar({ ...(tras ?? reg), movementId: r.movimiento.id, editadoManual: false }, 'contabilizado', 'BANCO_APLICADO_POR_USUARIO', { decididoPor: 'usuario' });
+      } else {
+        hecho = anotar(reg, 'nuevo', 'REPROCESAR');
+      }
+    } else if (d.accion === 'interno' || d.accion === 'liquidacion' || d.accion === 'descartar') {
       hecho = anotar(reg, d.accion === 'descartar' ? 'descartado' : d.accion, 'DECIDIDO_POR_USUARIO', { decididoPor: 'usuario' });
     } else if (d.accion === 'enlazar') {
       hecho = anotar(reg, 'conciliado', 'ENLAZADO_POR_USUARIO', { movementId: d.movementId, decididoPor: 'usuario' });
@@ -448,6 +465,7 @@ export function crearBanco(repo, comandos, reloj) {
       emparejado: Boolean(e.pasarela?.url),
       conexion: e.conexion ?? null,
       ultimaSyncOk: e.ultimaSyncOk ?? null,
+      ultimoError: e.ultimoError ?? null,
       pendientes: pend.length,
       reposicion: recordatorio(e.deudas, { formato: formatear }),
       deudaCents: totalPendiente(e.deudas),
@@ -455,5 +473,46 @@ export function crearBanco(repo, comandos, reloj) {
     };
   }
 
-  return { recibir, procesar, pendientes, resolver, resumen, estado, importarDesde };
+  // =======================================================================
+  // Configuración desde Ajustes
+  // =======================================================================
+
+  async function guardarConfig(cambio) {
+    const e = await repo.estadoBanco();
+    const actual = e.config ?? configuracionPorDefecto();
+    const siguiente = normalizarConfiguracion({ ...actual, ...cambio(actual) });
+    await repo.guardarEstadoBanco({ config: siguiente });
+    return siguiente;
+  }
+
+  const config = {
+    leer: async () => (await estado()).config,
+
+    /** Habilita una cuenta como propia (D9): banco + número, o banco + titular. */
+    agregarCuenta: (cuenta) =>
+      guardarConfig((c) => ({ propios: { ...c.propios, cuentas: [...(c.propios?.cuentas ?? []), cuenta] } })),
+
+    quitarCuenta: (indice) =>
+      guardarConfig((c) => ({ propios: { ...c.propios, cuentas: (c.propios?.cuentas ?? []).filter((_, i) => i !== indice) } })),
+
+    /** Marca o desmarca un destino de FINC como «se guarda en Caixinha» (D4). */
+    alternarCaixinha: (bucket, destinoId) =>
+      guardarConfig((c) => {
+        const lista = c.caixinha?.destinos ?? [];
+        const esta = lista.some((d) => d.bucket === bucket && d.destinoId === destinoId);
+        return { caixinha: { destinos: esta ? lista.filter((d) => !(d.bucket === bucket && d.destinoId === destinoId)) : [...lista, { bucket, destinoId }] } };
+      }),
+
+    agregarPagadorNomina: (documento) => guardarConfig((c) => ({ pagadoresNomina: [...(c.pagadoresNomina ?? []), documento] })),
+
+    quitarRegla: (id) => guardarConfig((c) => ({ reglas: (c.reglas ?? []).filter((r) => r.id !== id) })),
+
+    async fijarInicio(fecha) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha ?? '')) return { ok: false };
+      await repo.guardarEstadoBanco({ importarDesde: fecha });
+      return { ok: true };
+    },
+  };
+
+  return { recibir, procesar, pendientes, resolver, resumen, estado, importarDesde, config };
 }

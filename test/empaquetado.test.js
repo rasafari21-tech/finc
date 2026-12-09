@@ -241,6 +241,13 @@ test('el bundle incluye todos los módulos del dominio', () => {
     'src/dominio/sobrante.js',
     'src/datos/repo.js',
     'src/app/comandos.js',
+    'src/app/banco.js',
+    'src/app/pasarela.js',
+    'src/datos/cifrado-banco.js',
+    'src/dominio/banco/clasificar.js',
+    'src/dominio/banco/reglas-banco.js',
+    'src/dominio/banco/cnae.js',
+    'src/dominio/banco/reposiciones.js',
     'tools/panel-pruebas.js',
   ];
   for (const m of necesarios) {

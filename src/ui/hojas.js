@@ -357,7 +357,7 @@ export function hojaCategorias({ bucket, modo }) {
 }
 
 /** Ajustes. */
-export function hojaAjustes({ ajustes, estadisticas, boveda }) {
+export function hojaAjustes({ ajustes, estadisticas, boveda, banco, configBanco }) {
   const p = ajustes.pesos;
   const n = ajustes.notificaciones ?? {};
   const ing = ajustes.ingresoNormal ?? {};
@@ -377,6 +377,8 @@ export function hojaAjustes({ ajustes, estadisticas, boveda }) {
     <div class="botones" style="margin-top:0">
       <button class="btn principal" data-accion="guardar-ingreso-normal">Guardar ingreso normal</button>
     </div>
+
+    ${seccionNubank({ banco, config: configBanco, ajustes })}
 
     <h3>Reparto actual</h3>
     <div class="lista">
@@ -901,3 +903,262 @@ export function hojaIntro({ paso = 0, ingresoNormal = 0, pesos }) {
 }
 
 export { envolver };
+
+// =========================================================================
+// Importación bancaria (Fase 7)
+// =========================================================================
+
+const MOTIVOS = {
+  SIN_REGLA: 'Ninguna regla lo reconoce con seguridad.',
+  POSIBLE_DUPLICADO: 'Se parece mucho a otro que ya está en FINC.',
+  ELEGIR_CAIXINHA: 'Nubank no dice a qué Caixinha fue.',
+  VARIOS_CANDIDATOS: 'Hay varios aportes apuntados que encajan.',
+  PAGO_TARJETA_OTRO_BANCO: 'Es el pago de una tarjeta de otro banco: sus compras no se importan.',
+  NOMINA_IMPORTE_DISTINTO: 'Viene de tu nómina, pero no coincide con tu ingreso mensual normal.',
+  NOMINA_SIN_INGRESO_NORMAL: 'Viene de tu nómina, pero este mes no hay ingreso normal con el que cuadrarla.',
+  FALTA_DESTINO: 'Falta a dónde va.',
+  CAMBIO_SOBRE_EDICION_MANUAL: 'El banco cambió un movimiento que corregiste a mano.',
+  CAMBIADO_POR_EL_BANCO: 'El banco cambió este movimiento.',
+  ELIMINADO_POR_EL_BANCO: 'El banco ya no lo muestra.',
+  ELIMINADO_EN_MES_CERRADO: 'El banco ya no lo muestra, pero su mes está cerrado.',
+  INGRESO_RECHAZADO: 'No se pudo registrar como ingreso.',
+  IMPORTE_CERO: 'Llegó sin importe.',
+};
+
+function fechaCorta(fecha) {
+  if (!fecha) return '';
+  const [a, m, d] = fecha.split('-');
+  return `${d}/${m}/${a}`;
+}
+
+function fechaHora(ts) {
+  if (!ts) return '—';
+  const f = typeof ts === 'number' ? new Date(ts) : new Date(Date.parse(ts));
+  if (Number.isNaN(f.getTime())) return '—';
+  return f.toLocaleString('es', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+/** Con qué se «recuerda» un movimiento: CNPJ del comercio, persona o descripción. */
+export function recordarPor(mov) {
+  if (mov.comercio?.cnpj || mov.contraparte?.tipoDocumento === 'CNPJ') return { por: 'comercio', texto: mov.comercio?.nombre ?? mov.contraparte?.nombre ?? 'este comercio' };
+  if (mov.contraparte?.documento) return { por: 'contraparte', texto: mov.contraparte?.nombre ?? 'esta persona' };
+  return { por: 'descripcion', texto: `«${mov.descripcion}»` };
+}
+
+/**
+ * Un movimiento del banco que espera tu decisión. FINC pregunta de uno en uno.
+ *
+ * @param {Object} p
+ * @param {Object} p.reg       registro de la bandeja
+ * @param {string} [p.paso]    'tipo' | 'gasto' | 'destino' | 'ingreso'
+ * @param {string} [p.bucket]
+ * @param {string} [p.destino] destino que pide texto
+ * @param {boolean} [p.recordar]
+ * @param {Object} [p.veredicto] veredicto de una regla núcleo tras intentar guardar
+ * @param {number} p.quedan
+ */
+export function hojaPendiente({ reg, paso, bucket, destino, recordar, veredicto, quedan, ajustes }) {
+  const mov = reg.mov;
+  const entra = mov.sentido === 'credito';
+  const quien = mov.comercio?.nombre || mov.contraparte?.nombre || '';
+  const v = veredicto ?? reg.veredicto;
+  const motivo = v?.mensaje ?? MOTIVOS[reg.motivo] ?? 'Necesita tu decisión.';
+  const rec = recordarPor(mov);
+
+  const cabeceraMov = `
+    <h2>${entra ? '+' : ''}${formatear(reg.restoCents && reg.motivo !== 'POSIBLE_DUPLICADO' ? reg.restoCents : mov.importeCents)} · ${esc(fechaCorta(mov.localDate))}</h2>
+    <div class="lista" style="margin-bottom:12px">
+      <div class="fila"><span class="t">${esc(mov.descripcion || '—')}</span><span class="v">${entra ? 'entra' : 'sale'}</span>
+        ${quien ? `<span class="s">${esc(quien)}</span>` : ''}</div>
+    </div>
+    <p style="font-size:13.5px"><strong>${esc(motivo)}</strong>${v?.porque ? ` ${esc(v.porque)}` : ''}
+      ${reg.reposicionCents ? `<br>Ya repuso ${formatear(reg.reposicionCents)} de lo que sacaste; esto es lo que sobra.` : ''}</p>`;
+
+  const casillaRecordar = `
+    <div class="interruptor">
+      <span class="txt">Recordar para ${esc(rec.texto)}</span>
+      <button class="palanca" data-accion="banco-recordar" aria-pressed="${Boolean(recordar)}" aria-label="Recordar para los siguientes"></button>
+    </div>`;
+
+  const pie = `
+    <div class="botones">
+      <button class="btn" data-accion="cerrar-hoja">Ahora no</button>
+    </div>
+    ${quedan > 1 ? `<p style="font-size:12px;text-align:center">Quedan ${quedan - 1} más después de este.</p>` : ''}`;
+
+  let cuerpo;
+
+  if (reg.estado === 'conflicto') {
+    cuerpo = `
+      <div class="botones" style="margin-top:4px">
+        <button class="btn principal" data-accion="banco-decidir" data-tipo="mantener">Mantener lo mío</button>
+        <button class="btn" data-accion="banco-decidir" data-tipo="usar-banco">Usar lo del banco</button>
+      </div>`;
+  } else if (reg.motivo === 'ELEGIR_CAIXINHA' || reg.motivo === 'VARIOS_CANDIDATOS') {
+    cuerpo = `
+      <p>¿A qué Caixinha fue?</p>
+      <div class="botones" style="margin-top:4px">
+        ${(reg.opciones ?? [])
+          .map((o) => {
+            const nombre = destinosDe(ajustes, o.bucket).find((d) => d.id === o.destinoId)?.nombre ?? o.destinoId;
+            return `<button class="btn" data-accion="banco-caixinha" data-bucket="${esc(o.bucket)}" data-destino="${esc(o.destinoId)}">${esc(ETIQUETAS[o.bucket])} · ${esc(nombre)}</button>`;
+          })
+          .join('')}
+        <button class="btn" data-accion="banco-decidir" data-tipo="descartar">No contarlo</button>
+      </div>`;
+  } else if (reg.motivo === 'POSIBLE_DUPLICADO' && paso !== 'tipo' && !paso) {
+    cuerpo = `
+      <p>¿Es el mismo movimiento?</p>
+      <div class="botones" style="margin-top:4px">
+        <button class="btn principal" data-accion="banco-decidir" data-tipo="descartar">Sí, es el mismo</button>
+        <button class="btn" data-accion="banco-paso" data-paso="tipo">No, es otro</button>
+      </div>`;
+  } else if (v && !paso && (v.tipo === 'FORCE' || v.tipo === 'CONFIRMAR')) {
+    cuerpo = `
+      <div class="botones" style="margin-top:4px">
+        <button class="btn principal" data-accion="banco-aceptar-regla">${v.tipo === 'FORCE' ? `Aceptar en ${esc(ETIQUETAS[v.bucketDestino] ?? 'su techo')}` : 'Sí, el importe es correcto'}</button>
+        <button class="btn" data-accion="banco-paso" data-paso="tipo">Elegir otra cosa</button>
+      </div>`;
+  } else if (paso === 'gasto') {
+    cuerpo = `
+      <p>¿De qué techo sale?</p>
+      <div class="botones" style="margin-top:4px">
+        ${ORDEN.map((b) => `<button class="btn" data-accion="banco-paso" data-paso="destino" data-bucket="${b}">${esc(ETIQUETAS[b])}</button>`).join('')}
+      </div>
+      ${casillaRecordar}`;
+  } else if (paso === 'destino' && bucket) {
+    const lista = destinosDe(ajustes, bucket);
+    const conTexto = lista.find((d) => d.id === destino && d.pideTexto);
+    cuerpo = lista.length
+      ? `<p>${esc(ETIQUETAS[bucket])}: ¿a dónde va?</p>
+         <div class="botones" style="margin-top:4px">
+           ${lista.map((d) => `<button class="btn ${d.id === destino ? 'principal' : ''}" data-accion="banco-destino" data-bucket="${bucket}" data-destino="${esc(d.id)}">${esc(d.nombre)}</button>`).join('')}
+         </div>
+         ${conTexto
+           ? `<div class="campo" style="margin-top:12px">
+                <label for="banco-texto">${esc(conTexto.etiquetaTexto ?? 'Especifica')}</label>
+                <input id="banco-texto" type="text" data-campo="bancoTexto" value="${esc(quien)}" autocomplete="off">
+              </div>
+              <div class="botones" style="margin-top:0"><button class="btn principal" data-accion="banco-destino-texto" data-bucket="${bucket}" data-destino="${esc(destino)}">Guardar</button></div>`
+           : ''}
+         ${casillaRecordar}`
+      : `<p>${esc(ETIQUETAS[bucket])}: ¿qué fue?</p>
+         <div class="etiquetas" style="margin-bottom:12px">
+           ${deBucket(bucket).map((c) => `<button data-accion="banco-categoria" data-bucket="${bucket}" data-cat="${c.id}">${esc(c.nombre)}</button>`).join('')}
+         </div>
+         ${casillaRecordar}`;
+  } else if (paso === 'ingreso') {
+    cuerpo = `
+      <p>¿Qué ingreso es? Se reparte como tus ingresos informales.</p>
+      <div class="etiquetas" style="margin-bottom:12px">
+        ${deIngreso().map((c) => `<button data-accion="banco-ingreso" data-cat="${c.id}">${esc(c.nombre)}</button>`).join('')}
+      </div>
+      ${casillaRecordar}`;
+  } else {
+    cuerpo = `
+      <div class="botones" style="margin-top:4px">
+        ${entra
+          ? `<button class="btn principal" data-accion="banco-paso" data-paso="ingreso">Es un ingreso</button>`
+          : `<button class="btn principal" data-accion="banco-paso" data-paso="gasto">Es un gasto</button>
+             <button class="btn" data-accion="banco-decidir" data-tipo="liquidacion">Pago de tarjeta</button>`}
+        <button class="btn" data-accion="banco-decidir" data-tipo="interno">Entre mis cuentas</button>
+        <button class="btn" data-accion="banco-decidir" data-tipo="descartar">No contarlo</button>
+      </div>
+      ${casillaRecordar}`;
+  }
+
+  return envolver(`${cabeceraMov}${cuerpo}${pie}`);
+}
+
+const ESTADO_CONEXION = {
+  ACTIVA: 'Conectado',
+  ACTUALIZANDO: 'Nubank está actualizando',
+  REQUIERE_AUTORIZACION: 'Necesita nueva autorización',
+  ERROR: 'Con errores',
+};
+
+/** Sección «Nubank» de Ajustes. */
+export function seccionNubank({ banco, config, ajustes }) {
+  if (!banco) return '';
+  const c = banco.conexion ?? {};
+
+  const emparejar = `
+    <p style="font-size:13px">Conecta FINC con tu pasarela de Cloudflare para importar los movimientos de Nubank cada vez que Meu Pluggy los actualice. Tus datos llegan cifrados para este iPhone.</p>
+    <div class="campo"><label for="pas-url">Dirección de la pasarela</label>
+      <input id="pas-url" type="url" data-campo="pasarelaUrl" placeholder="https://finc-pasarela.….workers.dev" autocomplete="off"></div>
+    <div class="campo"><label for="pas-cod">Código de emparejar</label>
+      <input id="pas-cod" type="password" data-campo="pasarelaCodigo" autocomplete="off"></div>
+    <div class="botones" style="margin-top:0"><button class="btn principal" data-accion="banco-emparejar">Emparejar</button></div>`;
+
+  const estadoHtml = `
+    <div class="lista">
+      <div class="fila"><span class="t">Conexión</span><span class="v">${esc(ESTADO_CONEXION[c.estado] ?? 'Sin datos aún')}</span>
+        ${c.errorCodigo ? `<span class="s">Código: ${esc(c.errorCodigo)}</span>` : ''}</div>
+      <div class="fila"><span class="t">Última sincronización correcta</span><span class="v">${esc(fechaHora(banco.ultimaSyncOk))}</span></div>
+      <div class="fila"><span class="t">Último refresco de Nubank</span><span class="v">${esc(fechaHora(c.ultimoRefresco))}</span>
+        <span class="s">Próximo previsto: ${esc(fechaHora(c.proximoRefresco))}</span></div>
+      <div class="fila"><span class="t">Autorización caduca</span><span class="v">${esc(c.consentimientoCaduca ? fechaCorta(String(c.consentimientoCaduca).slice(0, 10)) : '—')}</span></div>
+      <div class="fila"><span class="t">Importa al libro desde</span><span class="v">${esc(fechaCorta(banco.importarDesde))}</span>
+        <span class="s">Lo anterior se guarda como historial, sin tocar los techos.</span></div>
+      ${banco.ultimoError ? `<div class="fila"><span class="t">Último error</span><span class="v">${esc(banco.ultimoError.codigo)}</span><span class="s">${esc(fechaHora(banco.ultimoError.ts))}</span></div>` : ''}
+    </div>
+    <div class="botones" style="margin-top:8px">
+      <button class="btn principal" data-accion="banco-sincronizar">Sincronizar ahora</button>
+      ${banco.pendientes ? `<button class="btn" data-accion="banco-pendiente">Clasificar ${banco.pendientes}</button>` : ''}
+      <button class="btn peligro" data-accion="banco-revocar">Revocar conexión</button>
+    </div>`;
+
+  const cuentas = config?.propios?.cuentas ?? [];
+  const cuentasHtml = `
+    <h3>Cuentas propias</h3>
+    <p style="font-size:13px">Lo único que cuenta como movimiento entre tus cuentas. Todo lo demás, aunque lleve tu CPF, es ingreso o gasto.</p>
+    <div class="lista">
+      ${cuentas.length
+        ? cuentas.map((x, i) => `<div class="fila"><span class="t">${esc(x.alias || x.titular || `Cuenta ${x.cuenta}`)}</span>
+            <span class="v"><button data-accion="banco-quitar-cuenta" data-indice="${i}" style="color:var(--acento)">quitar</button></span>
+            <span class="s">Banco ${esc(x.banco)}${x.cuenta ? ` · cuenta ${esc(x.cuenta)}` : ''}${x.titular ? ` · ${esc(x.titular)}` : ''}</span></div>`).join('')
+        : '<div class="fila"><span class="t">Ninguna todavía</span></div>'}
+    </div>
+    <div class="campo"><label for="cp-banco">Banco</label>
+      <select id="cp-banco" data-campo="cpBanco">
+        <option value="00416968">Inter</option>
+        <option value="18236120">Nubank</option>
+        <option value="otro">Otro (código ISPB)</option>
+      </select></div>
+    <div class="campo"><label for="cp-ispb">Código ISPB (solo si es otro banco)</label><input id="cp-ispb" inputmode="numeric" data-campo="cpIspb" autocomplete="off"></div>
+    <div class="campo"><label for="cp-titular">Titular, tal como aparece en el banco</label><input id="cp-titular" data-campo="cpTitular" autocomplete="off"></div>
+    <div class="campo"><label for="cp-cuenta">Número de cuenta (opcional si pones titular)</label><input id="cp-cuenta" inputmode="numeric" data-campo="cpCuenta" autocomplete="off"></div>
+    <div class="botones" style="margin-top:0"><button class="btn" data-accion="banco-agregar-cuenta">Añadir cuenta propia</button></div>`;
+
+  const enCaixinha = (b, id) => (config?.caixinha?.destinos ?? []).some((d) => d.bucket === b && d.destinoId === id);
+  const caixinhaHtml = `
+    <h3>Caixinhas</h3>
+    <p style="font-size:13px">Destinos que guardas en una Caixinha de Nubank. Un aporte solo puede ser uno de estos.</p>
+    ${ORDEN.flatMap((b) => destinosDe(ajustes, b).filter((d) => !d.pideTexto).map((d) => `<div class="interruptor">
+        <span class="txt">${esc(ETIQUETAS[b])} · ${esc(d.nombre)}</span>
+        <button class="palanca" data-accion="banco-caixinha-alternar" data-bucket="${b}" data-destino="${esc(d.id)}" aria-pressed="${enCaixinha(b, d.id)}" aria-label="${esc(d.nombre)} en Caixinha"></button>
+      </div>`)).join('')}`;
+
+  const reglas = config?.reglas ?? [];
+  const reglasHtml = `
+    <h3>Tus reglas</h3>
+    <p style="font-size:13px">Se crean al clasificar con «Recordar». Van antes que la detección automática por tipo de comercio.</p>
+    <div class="lista">
+      ${reglas.length
+        ? reglas.map((r) => {
+            const e = r.entonces ?? {};
+            const destino = e.accion === 'gasto' ? `${ETIQUETAS[e.bucket] ?? ''}${e.categoryId ? ` · ${CATEGORIAS[e.categoryId]?.nombre ?? e.categoryId}` : ''}` : e.accion;
+            return `<div class="fila"><span class="t">${esc(r.nombre ?? r.id)}</span>
+              <span class="v"><button data-accion="banco-quitar-regla" data-id="${esc(r.id)}" style="color:var(--acento)">quitar</button></span>
+              <span class="s">${esc(destino)}</span></div>`;
+          }).join('')
+        : '<div class="fila"><span class="t">Ninguna todavía</span></div>'}
+    </div>`;
+
+  return `
+    <h3>Nubank</h3>
+    ${banco.emparejado ? estadoHtml : emparejar}
+    ${cuentasHtml}
+    ${caixinhaHtml}
+    ${reglasHtml}`;
+}
