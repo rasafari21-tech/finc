@@ -7,7 +7,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { crearClasificador, clasificar } from '../src/dominio/banco/clasificar.js';
-import { normalizarConfiguracion, validarReglaUsuario, configuracionPorDefecto, ISPB_NUBANK } from '../src/dominio/banco/propios.js';
+import { normalizarConfiguracion, validarReglaUsuario, configuracionPorDefecto, ISPB_NUBANK, ISPB_INTER } from '../src/dominio/banco/propios.js';
+import { TABLA_CNAE, buscarCnae } from '../src/dominio/banco/cnae.js';
+import { POR_ID as CATEGORIAS } from '../src/dominio/categorias.js';
 import { DESTINOS_POR_DEFECTO } from '../src/dominio/destinos.js';
 import { evaluar } from '../src/dominio/predicados.js';
 
@@ -64,7 +66,7 @@ test('Pix enviado a un tercero sin regla: pendiente, nunca una categoría invent
   assert.equal(c.categoryId, null);
 });
 
-test('compra con débito sin regla: pendiente', () => {
+test('compra con débito sin regla ni pista: pendiente', () => {
   assert.equal(clasificar(compraDebito, {}).accion, 'pendiente');
 });
 
@@ -75,24 +77,16 @@ test('Pix recibido de un tercero: ingreso informal por defecto (D5)', () => {
   assert.equal(c.categoryId, 'otro-ingreso');
 });
 
-test('aporte a Caixinha: gasto de Reserva con destino cachinha (D4)', () => {
+test('aporte a Caixinha: acción «aporte», sin techo fijo (se resuelve con tus destinos, D4)', () => {
   const c = clasificar(aporte, {});
-  assert.equal(c.accion, 'gasto');
+  assert.equal(c.accion, 'aporte');
   assert.equal(c.ruleId, 'B-201');
-  assert.equal(c.bucket, 'RESERVA');
-  assert.equal(c.destinoId, 'cachinha');
-  assert.equal(c.categoryId, 'emergencia');
+  assert.equal(c.bucket, null);
 });
 
-test('aporte a Caixinha con el techo configurado en Inversión', () => {
-  const c = clasificar(aporte, { caixinha: { bucket: 'INVERSION' } });
-  assert.equal(c.bucket, 'INVERSION');
-  assert.equal(c.categoryId, 'indexado');
-});
-
-test('rescate de Caixinha: interno, no es ingreso (D4)', () => {
+test('rescate de Caixinha: «rescate» (ni ingreso ni gasto; abre una reposición, D11)', () => {
   const c = clasificar(rescate, {});
-  assert.equal(c.accion, 'interno');
+  assert.equal(c.accion, 'rescate');
   assert.equal(c.ruleId, 'B-101');
 });
 
@@ -105,33 +99,34 @@ test('aporte y rescate llegan con la misma operación y aun así no se confunden
 // Transferencias propias (§8)
 // =========================================================================
 
-test('el banco muestra tu documento a los dos lados: interno sin configurar nada', () => {
+test('tu mismo CPF a los dos lados NO basta: si la cuenta no está habilitada, es ingreso o gasto (D9)', () => {
   const enviada = mov({ descripcion: 'Pix', contraparte: yoOtroBanco, titular: yo, categoriaProveedor: 'Same person transfer' });
   const recibida = mov({ sentido: 'credito', descripcion: 'Pix', contraparte: yoOtroBanco, titular: yo, categoriaProveedor: 'Same person transfer' });
-  assert.equal(clasificar(enviada, {}).accion, 'interno');
-  assert.equal(clasificar(recibida, {}).accion, 'interno');
-  assert.equal(clasificar(recibida, {}).ruleId, 'B-105');
+  assert.equal(clasificar(enviada, {}).accion, 'pendiente');
+  assert.equal(clasificar(recibida, {}).accion, 'ingreso');
 });
 
-test('transferencia a un documento registrado como propio: interno, ni gasto ni ingreso', () => {
-  const config = { propios: { documentos: ['00000000272'] } }; // el «tercero» declarado como propio (p. ej. CNPJ de tu empresa)
-  assert.equal(clasificar(pixEnviado, config).accion, 'interno');
-  assert.equal(clasificar(pixEnviado, config).ruleId, 'B-110');
-  assert.equal(clasificar(pixRecibido, config).accion, 'interno');
+test('cuenta habilitada por banco + número: interno en los dos sentidos', () => {
+  const config = { propios: { cuentas: [{ banco: '00000000', cuenta: '0009999' }] } };
+  const enviada = mov({ descripcion: 'Pix', contraparte: yoOtroBanco, titular: yo });
+  const recibida = mov({ sentido: 'credito', descripcion: 'Pix', contraparte: yoOtroBanco, titular: yo });
+  assert.equal(clasificar(enviada, config).accion, 'interno');
+  assert.equal(clasificar(recibida, config).ruleId, 'B-110');
 });
 
-test('transferencia a una cuenta registrada como propia', () => {
-  const config = { propios: { cuentas: [{ banco: '00000001', agencia: '2', cuenta: '0002222' }] } };
-  const c = clasificar(pixEnviado, config);
-  assert.equal(c.accion, 'interno');
-  assert.equal(c.ruleId, 'B-111');
+test('cuenta habilitada por banco + titular (sin número): interno; mismo titular en otro banco no', () => {
+  const config = { propios: { cuentas: [{ banco: ISPB_INTER, titular: 'Titular  Ficticio Inter' }] } };
+  const deInter = { nombre: 'TITULAR FICTÍCIO INTER', documento: CPF_YO, tipoDocumento: 'CPF', banco: ISPB_INTER, agencia: '0001', cuenta: '5555' };
+  assert.equal(clasificar(mov({ sentido: 'credito', descripcion: 'Pix', contraparte: deInter }), config).accion, 'interno');
+  const otroBanco = { ...deInter, banco: '00000000' };
+  assert.equal(clasificar(mov({ sentido: 'credito', descripcion: 'Pix', contraparte: otroBanco }), config).accion, 'ingreso');
+  const otroTitular = { ...deInter, nombre: 'Otra Persona' };
+  assert.equal(clasificar(mov({ sentido: 'credito', descripcion: 'Pix', contraparte: otroTitular }), config).accion, 'ingreso');
 });
 
-test('el banco dice «misma persona» pero los datos no coinciden: pendiente, no ingreso', () => {
-  const dudoso = mov({ sentido: 'credito', descripcion: 'Pix', contraparte: tercero, titular: yo, categoriaProveedor: 'Same person transfer' });
-  const c = clasificar(dudoso, {});
-  assert.equal(c.accion, 'pendiente');
-  assert.equal(c.motivo, 'POSIBLE_TRANSFERENCIA_PROPIA');
+test('si la regla trae número de cuenta, un número distinto no es la misma cuenta', () => {
+  const config = { propios: { cuentas: [{ banco: '00000000', cuenta: '1234' }] } };
+  assert.equal(clasificar(mov({ sentido: 'credito', descripcion: 'Pix', contraparte: yoOtroBanco }), config).accion, 'ingreso');
 });
 
 // =========================================================================
@@ -221,7 +216,7 @@ test('las reglas del usuario no pueden saltarse los internos ni las operaciones 
   const config = { reglas: [{ id: 'U-todo', prioridad: 1, cuando: { op: 'siempre' }, entonces: { accion: 'gasto', bucket: 'ESENCIALES', categoryId: 'mercado' } }] };
   const { reglas } = crearClasificador(config);
   assert.equal(reglas.find((r) => r.id === 'U-todo').prioridad, 300);
-  assert.equal(clasificar(rescate, config).accion, 'interno');
+  assert.equal(clasificar(rescate, config).accion, 'rescate');
   assert.equal(clasificar(aporte, config).ruleId, 'B-201');
   assert.equal(clasificar(compraDebito, config).ruleId, 'U-todo');
 });
@@ -251,7 +246,7 @@ test('una regla desactivada no se aplica', () => {
 // =========================================================================
 
 test('determinista: misma entrada, misma salida; no muta nada', () => {
-  const config = { propios: { documentos: [CPF_OTRO] }, reglas: [] };
+  const config = { propios: { cuentas: [{ banco: '00000001', cuenta: '2222' }] }, reglas: [] };
   const copia = structuredClone(config);
   const m = structuredClone(pixEnviado);
   const a = clasificar(m, config);
@@ -265,12 +260,92 @@ test('importe cero: pendiente', () => {
   assert.equal(clasificar(mov({ importeCents: 0 }), {}).motivo, 'IMPORTE_CERO');
 });
 
-test('configuración: se limpian documentos y cuentas; el techo de Caixinha solo Reserva o Inversión', () => {
-  const c = normalizarConfiguracion({ propios: { documentos: ['000.000.001-91', '00000000191', 'abc', '123'], cuentas: [{ banco: '18236120', cuenta: '' }] }, caixinha: { bucket: 'RECOMPENSAS' } });
-  assert.deepEqual(c.propios.documentos, ['00000000191']);
-  assert.deepEqual(c.propios.cuentas, []);
-  assert.equal(c.caixinha.bucket, 'RESERVA');
+test('configuración: cuentas sin banco o sin número ni titular se descartan; destinos de Caixinha por defecto', () => {
+  const c = normalizarConfiguracion({ propios: { cuentas: [{ banco: '18236120', cuenta: '' }, { banco: '', cuenta: '1' }, { banco: ISPB_INTER, titular: ' Alguien ' }] } });
+  assert.deepEqual(c.propios.cuentas, [{ banco: ISPB_INTER, agencia: null, cuenta: null, titular: 'Alguien', alias: null }]);
+  assert.deepEqual(c.caixinha.destinos, [
+    { bucket: 'INVERSION', destinoId: 'cachinha' },
+    { bucket: 'RESERVA', destinoId: 'cachinha' },
+    { bucket: 'RECOMPENSAS', destinoId: 'plan-hotel' },
+  ]);
   assert.deepEqual(configuracionPorDefecto().bancosTarjetaPropia, [ISPB_NUBANK]);
+});
+
+// =========================================================================
+// CNAE: actividad oficial del comercio (D10)
+// =========================================================================
+
+const conCnae = (cnae, extra = {}) => mov({ descripcion: 'Compra', comercio: { nombre: 'Comercio', cnpj: CNPJ_MERCADO, cnae, categoria: null }, ...extra });
+
+test('supermercado por CNAE: Esenciales / Supermercado sin intervención', () => {
+  const c = clasificar(conCnae('4711302'), {});
+  assert.equal(c.accion, 'gasto');
+  assert.equal(c.ruleId, 'CNAE:mercado');
+  assert.equal(c.bucket, 'ESENCIALES');
+  assert.equal(c.categoryId, 'mercado');
+  assert.ok(c.explicacion.some((t) => t.includes('4711302')));
+});
+
+test('farmacia, gasolinera, luz, telefonía: Esenciales con su categoría', () => {
+  assert.equal(clasificar(conCnae('4771701'), {}).categoryId, 'salud');
+  assert.equal(clasificar(conCnae('4731800'), {}).categoryId, 'transporte');
+  assert.equal(clasificar(conCnae('3514000'), {}).categoryId, 'servicios');
+  assert.equal(clasificar(conCnae('6120501'), {}).categoryId, 'internet');
+  for (const cnae of ['4771701', '4731800', '3514000', '6120501']) assert.equal(clasificar(conCnae(cnae), {}).bucket, 'ESENCIALES');
+});
+
+test('restaurante por CNAE: Recompensas', () => {
+  const c = clasificar(conCnae('5611201'), {});
+  assert.equal(c.bucket, 'RECOMPENSAS');
+  assert.equal(c.categoryId, 'restaurante');
+});
+
+test('CNAE ambiguo o desconocido: pendiente', () => {
+  assert.equal(clasificar(conCnae('4772500'), {}).accion, 'pendiente'); // perfumería: higiene o estética
+  assert.equal(clasificar(conCnae('4923001'), {}).accion, 'pendiente'); // taxi
+  assert.equal(clasificar(conCnae('9999999'), {}).accion, 'pendiente');
+  assert.equal(clasificar(mov({ descripcion: 'Compra', comercio: { nombre: 'x', cnae: null } }), {}).accion, 'pendiente');
+});
+
+test('CNAE solo en salidas: un crédito de un supermercado no es gasto', () => {
+  assert.notEqual(clasificar(conCnae('4711302', { sentido: 'credito' }), {}).accion, 'gasto');
+});
+
+test('tu regla manda sobre el CNAE', () => {
+  const config = { reglas: [{ id: 'U-m', cuando: { op: 'comercioCnpjEn', args: [CNPJ_MERCADO] }, entonces: { accion: 'gasto', bucket: 'RECOMPENSAS', categoryId: 'ocio' } }] };
+  assert.equal(clasificar(conCnae('4711302'), config).ruleId, 'U-m');
+});
+
+test('compra con tarjeta sin datos del comercio: la descripción «Supermercado…» basta', () => {
+  const c = clasificar(mov({ descripcion: 'SUPERMERCADO FICTICIO LTDA', metodo: 'tarjeta', operacion: 'CARTAO' }), {});
+  assert.equal(c.ruleId, 'TEXTO:mercado');
+  assert.equal(c.bucket, 'ESENCIALES');
+  assert.equal(clasificar(mov({ descripcion: 'Drogaria Ficticia', metodo: 'tarjeta' }), {}).categoryId, 'salud');
+  assert.equal(clasificar(mov({ descripcion: 'Auto Posto Ficticio', metodo: 'tarjeta' }), {}).categoryId, 'transporte');
+});
+
+test('«Mercado Livre» y «Mercado Pago» no son supermercados', () => {
+  for (const d of ['MERCADO LIVRE', 'Mercadolivre*Loja', 'MERCADO PAGO*TIENDA', 'mercadopago']) {
+    assert.equal(clasificar(mov({ descripcion: d, metodo: 'tarjeta' }), {}).accion, 'pendiente', d);
+  }
+});
+
+test('el CNAE manda sobre el texto', () => {
+  const c = clasificar(mov({ descripcion: 'Restaurante do Mercado', comercio: { cnae: '4711302' } }), {});
+  assert.equal(c.ruleId, 'CNAE:mercado');
+});
+
+test('tabla CNAE: categorías del catálogo, sin prefijos repetidos ni solapados entre categorías', () => {
+  const vistos = new Set();
+  for (const e of TABLA_CNAE) {
+    assert.ok(CATEGORIAS[e.categoryId]?.defaultBucket, `${e.prefijo} → ${e.categoryId}`);
+    assert.ok(!vistos.has(e.prefijo), `repetido ${e.prefijo}`);
+    vistos.add(e.prefijo);
+    for (const otro of TABLA_CNAE) {
+      if (otro !== e && otro.prefijo.startsWith(e.prefijo)) assert.equal(otro.categoryId, e.categoryId, `${otro.prefijo} solapa con ${e.prefijo}`);
+    }
+  }
+  assert.equal(buscarCnae('47.11-3/02').categoryId, 'mercado');
 });
 
 test('los operadores bancarios no disparan sobre un movimiento manual de FINC', () => {

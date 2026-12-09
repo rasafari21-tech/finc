@@ -2,33 +2,47 @@
  * Configuración bancaria del usuario: lo que es suyo y sus reglas.
  *
  * Todo lo que aquí se guarda lo escribe el usuario en Ajustes y vive en su
- * iPhone (almacén `settings`). Nada se deduce ni se aprende: si un documento no
- * está en la lista, el motor no lo trata como propio.
+ * iPhone (almacén `settings`), nunca en el repositorio. Nada se deduce ni se
+ * aprende.
  *
- * Límite conocido (Fase 4): Pluggy no envía la clave Pix de la otra parte. Las
- * claves Pix se pueden guardar para un proveedor futuro que sí la mande, pero
- * hoy las cuentas propias se reconocen por documento (CPF/CNPJ) y por
- * banco + agencia + cuenta.
+ * Movimiento interno = SOLO con una cuenta que el usuario habilitó como propia
+ * (decisión D9). Que un movimiento lleve su CPF no lo vuelve interno: es
+ * ingreso o gasto como cualquier otro.
+ *
+ * Una cuenta propia se identifica por banco (ISPB) y, además, por número de
+ * cuenta o por nombre del titular. Pluggy no envía claves Pix (Fase 4): se
+ * pueden guardar para un proveedor futuro, pero hoy no identifican nada.
  */
 
-import { ORDEN, RESERVA, INVERSION } from '../buckets.js';
+import { ORDEN, RESERVA, INVERSION, RECOMPENSAS } from '../buckets.js';
 import { POR_ID as CATEGORIAS } from '../categorias.js';
 import { OPERADORES, soloDigitos } from '../predicados.js';
 
 /** ISPB de Nu Pagamentos: pagar una factura a este banco es liquidar la tarjeta Nubank. */
 export const ISPB_NUBANK = '18236120';
 
-export const ACCIONES = ['interno', 'liquidacion', 'gasto', 'ingreso', 'nomina', 'reembolso', 'pendiente'];
+export const ACCIONES = ['interno', 'rescate', 'aporte', 'liquidacion', 'gasto', 'ingreso', 'nomina', 'reembolso', 'pendiente'];
+
+/** ISPB de Banco Inter, para registrar cuentas de Inter sin buscar el número. */
+export const ISPB_INTER = '00416968';
 
 /** Las reglas del usuario viven en esta franja: detrás de internos y operaciones conocidas. */
-export const PRIORIDAD_USUARIO = { min: 300, max: 699, porDefecto: 500 };
+export const PRIORIDAD_USUARIO = { min: 300, max: 599, porDefecto: 500 };
+
+/** Hoy: Inversión, Reserva y Plan de hotel se guardan en Caixinhas (D4). */
+export const CAIXINHA_POR_DEFECTO = [
+  { bucket: INVERSION, destinoId: 'cachinha' },
+  { bucket: RESERVA, destinoId: 'cachinha' },
+  { bucket: RECOMPENSAS, destinoId: 'plan-hotel' },
+];
 
 export function configuracionPorDefecto() {
   return {
-    propios: { documentos: [], cuentas: [], clavesPix: [] },
+    propios: { cuentas: [], clavesPix: [] },
     pagadoresNomina: [],
-    // D4: aportar a la Caixinha es un gasto de este techo, con destino «cachinha».
-    caixinha: { bucket: RESERVA },
+    // Destinos de FINC que se guardan en una Caixinha de Nubank. Un aporte
+    // («Aplicação RDB») solo puede ser uno de estos (decisión D4 revisada).
+    caixinha: { destinos: CAIXINHA_POR_DEFECTO.map((d) => ({ ...d })) },
     bancosTarjetaPropia: [ISPB_NUBANK],
     reglas: [],
   };
@@ -41,18 +55,25 @@ export function normalizarConfiguracion(config = {}) {
   const base = configuracionPorDefecto();
   const p = config.propios ?? {};
   const cuentas = (p.cuentas ?? [])
-    .map((c) => ({ banco: soloDigitos(c?.banco), agencia: soloDigitos(c?.agencia) || null, cuenta: soloDigitos(c?.cuenta) }))
-    .filter((c) => c.banco && c.cuenta);
-  const bucketCaixinha = [RESERVA, INVERSION].includes(config.caixinha?.bucket) ? config.caixinha.bucket : base.caixinha.bucket;
+    .map((c) => ({
+      banco: soloDigitos(c?.banco),
+      agencia: soloDigitos(c?.agencia) || null,
+      cuenta: soloDigitos(c?.cuenta) || null,
+      titular: String(c?.titular ?? '').trim() || null,
+      alias: String(c?.alias ?? '').trim() || null,
+    }))
+    .filter((c) => c.banco && (c.cuenta || c.titular));
+  const destinosCaixinha = (config.caixinha?.destinos ?? base.caixinha.destinos)
+    .filter((d) => ORDEN.includes(d?.bucket) && typeof d?.destinoId === 'string' && d.destinoId)
+    .map((d) => ({ bucket: d.bucket, destinoId: d.destinoId }));
 
   return {
     propios: {
-      documentos: unicos((p.documentos ?? []).map(soloDigitos).filter((d) => d.length === 11 || d.length === 14)),
       cuentas,
       clavesPix: unicos((p.clavesPix ?? []).map((k) => String(k ?? '').trim()).filter(Boolean)),
     },
     pagadoresNomina: unicos((config.pagadoresNomina ?? []).map(soloDigitos).filter((d) => d.length === 11 || d.length === 14)),
-    caixinha: { bucket: bucketCaixinha },
+    caixinha: { destinos: destinosCaixinha },
     bancosTarjetaPropia: unicos((config.bancosTarjetaPropia ?? base.bancosTarjetaPropia).map(soloDigitos).filter(Boolean)),
     reglas: Array.isArray(config.reglas) ? config.reglas : [],
   };

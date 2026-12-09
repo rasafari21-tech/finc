@@ -4,22 +4,27 @@
  * Son datos, igual que las reglas núcleo (dominio/reglas.js), y se evalúan con
  * el mismo evaluador de predicados. Primera coincidencia gana:
  *
- *   100–199  movimientos internos (tus cuentas, rescate de Caixinha)
- *   200–299  operaciones bancarias conocidas (Caixinha, factura, nómina)
- *   300–699  tus reglas de categoría
+ *   100–199  internos: SOLO cuentas habilitadas como propias (D9) y rescates
+ *            de Caixinha, que además abren un recordatorio de reposición (D11)
+ *   200–299  operaciones bancarias conocidas (aporte a Caixinha, factura, nómina)
+ *   300–599  tus reglas
+ *   600–649  actividad oficial del comercio (CNAE → categoría, D10)
+ *   650–699  palabras genéricas de la descripción (supermercado, farmácia…, D10)
  *   700–799  reembolsos y ajustes
  *   800–899  ingresos de terceros por defecto (D5)
  *   —        sin coincidencia: pendiente. Nunca una categoría inventada.
  *
- * Las reglas base se construyen desde tu configuración: si no registraste
- * ningún documento propio, la regla que lo usa no existe.
+ * Que un movimiento lleve tu CPF no lo hace interno: si la cuenta no está
+ * habilitada como propia, es ingreso o gasto.
  *
  * Cada salida dice qué hacer, no lo hace: el registro lo decide después el
  * motor núcleo de FINC (D3).
  */
 
 import { ORDEN } from '../buckets.js';
+import { POR_ID as CATEGORIAS } from '../categorias.js';
 import { prioridadUsuario, validarReglaUsuario } from './propios.js';
+import { prefijosPorCategoria, TABLA_TEXTO } from './cnae.js';
 
 const op = (o, ...args) => ({ op: o, args });
 const y = (...args) => ({ op: 'and', args });
@@ -30,7 +35,7 @@ const PALABRAS_REEMBOLSO = ['estorno', 'reembolso', 'devolucao', 'chargeback'];
 
 /**
  * @param {ReturnType<import('./propios.js').normalizarConfiguracion>} config
- * @returns {Array} reglas base ordenadas
+ * @returns {Array} reglas base
  */
 export function reglasBase(config) {
   const r = [];
@@ -42,49 +47,20 @@ export function reglasBase(config) {
     prioridad: 101,
     nombre: 'Rescate de Caixinha',
     cuando: y(op('metodoEs', 'inversion'), op('sentidoEs', 'credito'), op('descripcionContiene', 'resgate')),
-    entonces: { accion: 'interno' },
-    porque: 'Sacar dinero de la Caixinha mueve dinero entre tus cuentas: no es un ingreso (D4).',
+    entonces: { accion: 'rescate' },
+    porque: 'Sacar de la Caixinha no es un ingreso: es dinero tuyo que debes reponer. Queda un recordatorio hasta que lo repongas.',
   });
-
-  r.push({
-    id: 'B-105',
-    prioridad: 105,
-    nombre: 'Mismo titular a los dos lados',
-    cuando: op('mismaPersona'),
-    entonces: { accion: 'interno' },
-    porque: 'El banco muestra tu mismo documento en origen y destino.',
-  });
-
-  if (config.propios.documentos.length) {
-    r.push({
-      id: 'B-110',
-      prioridad: 110,
-      nombre: 'Documento propio',
-      cuando: op('documentoContraparteEn', ...config.propios.documentos),
-      entonces: { accion: 'interno' },
-      porque: 'La otra parte es un documento que registraste como tuyo.',
-    });
-  }
 
   if (config.propios.cuentas.length) {
     r.push({
-      id: 'B-111',
-      prioridad: 111,
-      nombre: 'Cuenta propia',
+      id: 'B-110',
+      prioridad: 110,
+      nombre: 'Cuenta propia habilitada',
       cuando: op('cuentaContraparteEn', ...config.propios.cuentas),
       entonces: { accion: 'interno' },
-      porque: 'La cuenta de la otra parte la registraste como tuya.',
+      porque: 'La otra cuenta es una de las que habilitaste como tuyas: ni gasto ni ingreso.',
     });
   }
-
-  r.push({
-    id: 'B-150',
-    prioridad: 150,
-    nombre: 'Posible transferencia propia sin configurar',
-    cuando: op('categoriaProveedorEn', 'Same person transfer'),
-    entonces: { accion: 'pendiente', motivo: 'POSIBLE_TRANSFERENCIA_PROPIA' },
-    porque: 'El banco cree que es entre cuentas tuyas, pero no coincide con tus datos. Confírmalo o registra esa cuenta como propia.',
-  });
 
   // --- 200: operaciones conocidas -----------------------------------------
 
@@ -93,8 +69,8 @@ export function reglasBase(config) {
     prioridad: 201,
     nombre: 'Aporte a Caixinha',
     cuando: y(op('metodoEs', 'inversion'), op('sentidoEs', 'debito'), op('descripcionContiene', 'aplicacao')),
-    entonces: { accion: 'gasto', bucket: config.caixinha.bucket, destinoId: 'cachinha' },
-    porque: 'Guardar en la Caixinha cuenta en FINC como gasto del techo, con destino Cachinha (D4).',
+    entonces: { accion: 'aporte' },
+    porque: 'Primero repone lo que sacaste; lo que sobre es un aporte a uno de tus destinos en Caixinha (D4, D11).',
   });
 
   r.push({
@@ -146,6 +122,40 @@ export function reglasBase(config) {
     });
   }
 
+  // --- 600: actividad oficial del comercio (CNAE) --------------------------
+
+  let n = 0;
+  for (const [categoryId, prefijos] of prefijosPorCategoria()) {
+    const cat = CATEGORIAS[categoryId];
+    if (!cat?.defaultBucket) continue;
+    n += 1;
+    r.push({
+      id: `CNAE:${categoryId}`,
+      prioridad: 600 + n,
+      nombre: `Comercio de ${cat.nombre.toLowerCase()} (CNAE)`,
+      cuando: y(op('sentidoEs', 'debito'), op('cnaeEmpiezaPor', ...prefijos)),
+      entonces: { accion: 'gasto', bucket: cat.defaultBucket, categoryId },
+      porque: 'La actividad con la que el comercio está registrado en la Receita Federal corresponde a esta categoría (D10).',
+    });
+  }
+
+  // --- 650: palabras genéricas en la descripción ------------------------
+
+  TABLA_TEXTO.forEach((t, i) => {
+    const cat = CATEGORIAS[t.categoryId];
+    if (!cat?.defaultBucket) return;
+    const condiciones = [op('sentidoEs', 'debito'), op('descripcionContiene', ...t.palabras)];
+    if (t.excluir.length) condiciones.push(no(op('descripcionContiene', ...t.excluir)));
+    r.push({
+      id: `TEXTO:${t.categoryId}`,
+      prioridad: 650 + i,
+      nombre: `Descripción de ${cat.nombre.toLowerCase()}`,
+      cuando: y(...condiciones),
+      entonces: { accion: 'gasto', bucket: cat.defaultBucket, categoryId: t.categoryId },
+      porque: 'La descripción del banco nombra este tipo de negocio. Va después del CNAE, que es el registro oficial (D10).',
+    });
+  });
+
   // --- 700: reembolsos y ajustes ------------------------------------------
 
   r.push({
@@ -171,10 +181,10 @@ export function reglasBase(config) {
   r.push({
     id: 'B-801',
     prioridad: 801,
-    nombre: 'Pix recibido de un tercero',
-    cuando: y(op('sentidoEs', 'credito'), op('metodoEs', 'pix'), op('tipoCuentaEs', 'corriente'), no(op('categoriaProveedorEn', 'Same person transfer'))),
+    nombre: 'Pix recibido',
+    cuando: y(op('sentidoEs', 'credito'), op('metodoEs', 'pix'), op('tipoCuentaEs', 'corriente')),
     entonces: { accion: 'ingreso', categoryId: 'otro-ingreso' },
-    porque: 'Un Pix de otra persona entra como ingreso informal (D5). Crea una regla si quieres otra categoría para ese pagador.',
+    porque: 'Un Pix recibido de una cuenta que no habilitaste como propia es un ingreso informal (D5, D9).',
   });
 
   return r;

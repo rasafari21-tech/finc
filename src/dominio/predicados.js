@@ -151,7 +151,20 @@ export const OPERADORES = {
     return a !== '' && a === soloDigitos(mov.contraparte?.documento);
   },
 
-  /** La cuenta de la otra parte es una de estas: [{ banco, agencia?, cuenta }]. */
+  /**
+   * El CNAE del comercio (actividad registrada en la Receita Federal) empieza
+   * por alguno de estos prefijos. Es un registro oficial, no una inferencia.
+   */
+  cnaeEmpiezaPor: (args, mov) => {
+    const c = soloDigitos(mov.comercio?.cnae);
+    return c !== '' && args.some((p) => c.startsWith(soloDigitos(p)));
+  },
+
+  /**
+   * La cuenta de la otra parte es una de estas:
+   * [{ banco, agencia?, cuenta? , titular? }]. Banco obligatorio, y además
+   * número de cuenta o nombre del titular.
+   */
   cuentaContraparteEn: (args, mov) => args.some((c) => mismaCuenta(c, mov.contraparte)),
 
   /** El banco (ISPB) de la otra parte está en la lista. */
@@ -189,14 +202,28 @@ export function soloDigitos(valor) {
   return String(valor ?? '').replace(/\D/g, '');
 }
 
-/** Misma cuenta: banco y número coinciden; la agencia solo si las dos la traen. */
+/**
+ * Misma cuenta: el banco coincide y, además, el número de cuenta (si la regla
+ * lo trae) o el nombre del titular (si la regla lo trae). La agencia solo se
+ * compara si las dos partes la tienen.
+ */
 function mismaCuenta(a, b) {
   if (!a || !b) return false;
   const [ba, bb] = [soloDigitos(a.banco), soloDigitos(b.banco)];
-  const [ca, cb] = [soloDigitos(a.cuenta), soloDigitos(b.cuenta)];
-  if (!ba || !bb || !ca || !cb || ba !== bb || ca.replace(/^0+/, '') !== cb.replace(/^0+/, '')) return false;
-  const [aa, ab] = [soloDigitos(a.agencia), soloDigitos(b.agencia)];
-  return !aa || !ab || aa.replace(/^0+/, '') === ab.replace(/^0+/, '');
+  if (!ba || !bb || ba !== bb) return false;
+
+  const ca = soloDigitos(a.cuenta).replace(/^0+/, '');
+  const ta = normalizarTexto(a.titular);
+  if (!ca && !ta) return false;
+
+  if (ca) {
+    const cb = soloDigitos(b.cuenta).replace(/^0+/, '');
+    if (!cb || ca !== cb) return false;
+    const [aa, ab] = [soloDigitos(a.agencia).replace(/^0+/, ''), soloDigitos(b.agencia).replace(/^0+/, '')];
+    if (aa && ab && aa !== ab) return false;
+  }
+  if (ta && ta !== normalizarTexto(b.nombre)) return false;
+  return true;
 }
 
 /**
@@ -269,6 +296,8 @@ export function explicar(nodo, mov, ctx = {}) {
       return ['el banco de la otra parte está en tu lista'];
     case 'comercioCnpjEn':
       return ['el CNPJ del comercio está en la regla'];
+    case 'cnaeEmpiezaPor':
+      return [`la actividad oficial del comercio (CNAE ${mov.comercio?.cnae}) corresponde a esta categoría`];
     case 'importeEntre':
       return ['el importe está en el rango de la regla'];
     default:

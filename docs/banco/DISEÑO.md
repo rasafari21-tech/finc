@@ -149,35 +149,41 @@ Primera coincidencia gana:
 
 | Regla | Prioridad | Condición | Resultado |
 |---|---|---|---|
-| B-101 | 101 | inversión + crédito + «resgate» | `interno` (rescate de Caixinha, D4) |
-| B-105 | 105 | el banco muestra tu mismo documento a los dos lados | `interno` |
-| B-110 | 110 | documento de la otra parte en tus documentos propios | `interno` |
-| B-111 | 111 | banco + cuenta de la otra parte en tus cuentas propias | `interno` |
-| B-150 | 150 | el banco dice «Same person transfer» pero no coincide con tus datos | `pendiente` |
-| B-201 | 201 | inversión + débito + «aplicação» | `gasto` del techo de Caixinha (Reserva por defecto) con destino `cachinha` (D4) |
+| B-101 | 101 | inversión + crédito + «resgate» | `rescate`: ni ingreso ni gasto; abre una reposición (D11) |
+| B-110 | 110 | la otra cuenta es una de tus **cuentas habilitadas** (banco + número, o banco + titular) | `interno` (D9) |
+| B-201 | 201 | inversión + débito + «aplicação» | `aporte`: salda reposiciones y el resto va a tus destinos en Caixinha (D4) |
 | B-210 | 210 | débito en cuenta + «pagamento de fatura»… | `liquidacion` |
 | B-211 | 211 | débito «Credit card payment» a tu banco (ISPB Nubank) | `liquidacion` |
 | B-212 | 212 | crédito en la cuenta de tarjeta + «pagamento» | `liquidacion` |
-| B-215 | 215 | débito «Credit card payment» a otro banco | `pendiente` (esas compras no se importan) |
+| B-215 | 215 | débito «Credit card payment» a otro banco | `pendiente` |
 | B-220 | 220 | crédito de un pagador marcado como nómina | `nomina` (D5) |
-| *tuyas* | 300–699 | lo que definas | `gasto` / `ingreso` / … con categorías y destinos existentes |
+| *tuyas* | 300–599 | lo que definas | `gasto` / `ingreso` / … con categorías y destinos existentes |
+| CNAE:* | 600–649 | débito con CNAE del comercio en la tabla oficial (`cnae.js`) | `gasto` en la categoría del CNAE (D10) |
+| TEXTO:* | 650–699 | débito cuya descripción nombra el tipo de negocio, sin exclusiones | `gasto` en esa categoría (D10) |
 | B-701 | 701 | crédito + «estorno», «reembolso», «devolução» | `reembolso` → ingreso informal (D7) |
 | B-710 | 710 | crédito «Cashback» | `ingreso` informal |
-| B-801 | 801 | Pix recibido de un tercero | `ingreso` informal (D5) |
+| B-801 | 801 | Pix recibido (de cualquier cuenta no habilitada, aunque tenga tu CPF) | `ingreso` informal (D5, D9) |
 | — | — | nada coincide | `pendiente`: **nunca** una categoría por defecto |
 
 Las reglas del usuario se validan (techo, categoría del catálogo, destino de
 ajustes, operadores conocidos); una inválida no se aplica y se informa. Su
-prioridad siempre cae en 300–699, así que no pueden saltarse los internos ni las
-operaciones conocidas. No se usa `historialComercio`: sería aprendizaje.
+prioridad siempre cae en 300–599: van por delante del CNAE y del texto, pero no
+pueden saltarse los internos ni las operaciones conocidas.
+
+**Caixinha** (`reposiciones.js`): cada rescate abre una deuda; cada aporte salda
+primero las deudas abiertas (sin gastar techo otra vez) y el resto se enlaza con
+lo apuntado en FINC o queda pendiente con tus destinos en Caixinha como opciones. No se usa `historialComercio`: sería aprendizaje.
 
 **Límite:** Pluggy no envía la clave Pix de la otra parte. Las claves Pix se
 pueden guardar en la configuración, pero hoy las cuentas propias se reconocen
 por documento y por banco + cuenta.
 
-**Con los datos reales (365 movimientos, sin configuración):** 142 pendientes
-(gastos sin regla), 125 ingresos de terceros, 48 aportes a Caixinha, 46 internos
-(34 rescates + 12 entre cuentas propias), 3 reembolsos, 1 liquidación.
+**Con los datos reales (365 movimientos, sin configuración):** 136 ingresos, 48
+aportes y 34 rescates de Caixinha, **29 gastos clasificados solos** (23 de
+supermercado, 5 de restaurante y 1 de transporte), 3 reembolsos, 1 liquidación y
+114 pendientes: 51 Pix a personas, 33 pagos vía intermediarios de pago y 30
+compras con tarjeta en unos 10 comercios. Esos se resuelven con reglas que el
+usuario crea una vez por comercio o persona.
 
 ### 4.3 De la bandeja al libro
 
