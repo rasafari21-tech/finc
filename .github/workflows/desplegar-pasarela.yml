@@ -1,7 +1,9 @@
 # Despliega la pasarela FINC en Cloudflare (plan gratuito), sin ordenador.
 #
-# Se lanza al subir a la rama de la integración un cambio en
-# `pasarela/.desplegar` (basta con cambiar la fecha que contiene).
+# Se lanza solo:
+#   - al unir a `main` cualquier cambio de la pasarela (o del dominio que usa);
+#   - a mano, con «Run workflow» en Actions (p. ej. tras cambiar un secreto:
+#     GitHub no avisa cuando un secreto cambia).
 #
 # Secretos del repositorio (Settings → Secrets and variables → Actions):
 #   CLOUDFLARE_API_TOKEN   token con permisos «Workers Scripts: Edit» y «D1: Edit»
@@ -14,10 +16,14 @@
 name: desplegar-pasarela
 
 on:
+  workflow_dispatch:
   push:
-    branches: [claude/finc-nubank-integration-hpgcza]
+    branches: [main]
     paths:
-      - pasarela/.desplegar
+      - pasarela/**
+      - src/dominio/**
+      - src/datos/cifrado-banco.js
+      - .github/workflows/desplegar-pasarela.yml
 
 permissions:
   contents: read
