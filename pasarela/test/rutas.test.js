@@ -128,3 +128,12 @@ test('ruta desconocida: 404 (tras autenticar)', async () => {
   const { env, token } = await emparejado();
   assert.equal((await pedir(env, 'GET', '/nada', { token })).status, 404);
 });
+
+test('emparejar: espacios al borde y forma Unicode no impiden coincidir', async () => {
+  const env = { ...entorno(), CODIGO_EMPAREJAR: '  frase-de-emparejar-con-tilde-é-larga ' };
+  const par = await generarParDispositivo();
+  const conEspacios = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: 'frase-de-emparejar-con-tilde-é-larga  ', clavePublica: par.publicaJwk } });
+  assert.equal(conEspacios.status, 200);
+  const otraMayuscula = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: 'Frase-de-emparejar-con-tilde-é-larga', clavePublica: par.publicaJwk } });
+  assert.equal(otraMayuscula.status, 403);
+});

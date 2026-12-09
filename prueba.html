@@ -1846,7 +1846,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-const VERSION_APP = 'v17';
+const VERSION_APP = 'v18';
 
 let registroSW = null;
 let recargaPendiente = false;
@@ -4875,7 +4875,7 @@ function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalThis.fet
       await repo.guardarEstadoBanco({ pasarela: { url: limpia, token: null } });
       let r;
       try {
-        r = await pedir('/emparejar', { metodo: 'POST', cuerpo: { codigo, clavePublica: par.publicaJwk } });
+        r = await pedir('/emparejar', { metodo: 'POST', cuerpo: { codigo: String(codigo ?? '').normalize('NFC').trim(), clavePublica: par.publicaJwk } });
       } catch (e) {
         await repo.guardarEstadoBanco({ pasarela: null });
         return { ok: false, codigo: e.codigo ?? 'ERROR' };

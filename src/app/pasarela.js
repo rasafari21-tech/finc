@@ -92,7 +92,7 @@ export function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalT
       await repo.guardarEstadoBanco({ pasarela: { url: limpia, token: null } });
       let r;
       try {
-        r = await pedir('/emparejar', { metodo: 'POST', cuerpo: { codigo, clavePublica: par.publicaJwk } });
+        r = await pedir('/emparejar', { metodo: 'POST', cuerpo: { codigo: String(codigo ?? '').normalize('NFC').trim(), clavePublica: par.publicaJwk } });
       } catch (e) {
         await repo.guardarEstadoBanco({ pasarela: null });
         return { ok: false, codigo: e.codigo ?? 'ERROR' };
