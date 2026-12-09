@@ -90,8 +90,12 @@ async function arrancar() {
     if (!document.hidden) refrescar().then(() => sincronizarBanco());
   });
 
-  // Sin bloquear la apertura: los movimientos del banco llegan detrás.
-  sincronizarBanco();
+  // Sin bloquear la apertura: los movimientos del banco llegan detrás. Si se
+  // abrió desde un aviso de «por clasificar», se pregunta en cuanto lleguen.
+  const desdeAviso = new URLSearchParams(location.search).get('abrir') === 'pendientes';
+  sincronizarBanco({ forzar: desdeAviso }).then(async () => {
+    if (desdeAviso && !estado.get().hoja) await abrirPendiente();
+  });
 }
 
 // =========================================================================
@@ -909,6 +913,35 @@ const acciones = {
     const c = h.reg.clasificacion ?? {};
     const previa = h.decisionPrevia ?? { accion: 'gasto', bucket: c.bucket, categoryId: c.categoryId, destinoId: c.destinoId };
     await decidirPendiente({ ...previa, aceptaForzado: v?.tipo === 'FORCE', confirmado: v?.tipo === 'CONFIRMAR' || previa.confirmado });
+  },
+
+  /**
+   * Avisos con FINC cerrada. El permiso solo puede pedirse tras un toque, por
+   * eso vive aquí y no en el arranque.
+   */
+  async 'banco-avisos'(_el, s) {
+    if (s.banco?.avisos?.activos) {
+      const r = await pasarela.probarAvisos().catch((e) => ({ error: e.codigo }));
+      brindar(r.enviado ? 'Aviso de prueba enviado.' : `No se pudo enviar (${r.error ?? r.http ?? 'sin respuesta'}).`);
+      return;
+    }
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || typeof Notification === 'undefined') {
+      brindar('Este navegador no admite avisos. En iPhone: añade FINC a la pantalla de inicio y ábrela desde ahí.');
+      return;
+    }
+    const permiso = await Notification.requestPermission();
+    if (permiso !== 'granted') {
+      brindar('Sin permiso para avisos. Puedes darlo en Ajustes del iPhone > Notificaciones > finc.');
+      return;
+    }
+    const clave = await pasarela.claveAvisos();
+    const bytes = Uint8Array.from(atob(clave.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+    const reg = await navigator.serviceWorker.ready;
+    const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes }));
+    await pasarela.suscribirAvisos(sub.toJSON());
+    await cargarBanco();
+    abrirHoja({ tipo: 'ajustes', estadisticas: await repo.estadisticas() });
+    brindar('Avisos activados.');
   },
 
   async 'banco-sincronizar'() {

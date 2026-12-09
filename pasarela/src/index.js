@@ -17,6 +17,7 @@ import { ejecutarCiclo } from './sincronizar.js';
 import { codigoValido, tokenValido, nuevoToken, cabecerasCors } from './acceso.js';
 import { sha256Hex } from './proveedor.js';
 import { crearClasificador } from '../../src/dominio/banco/clasificar.js';
+import { obtenerVapid, decidirAvisos, avisar, enviarPush } from './push.js';
 
 const LIMITE_SYNC = 200;
 const LIMITE_SYNC_MAX = 500;
@@ -32,7 +33,7 @@ function proveedorDe(env) {
 function ciclo(env, opciones = {}) {
   return ejecutarCiclo({
     almacen: crearAlmacen(env.DB),
-    proveedor: proveedorDe(env),
+    proveedor: opciones.proveedor ?? proveedorDe(env),
     cifrar,
     importarClave: importarClavePublica,
     clasificadorDe: (config) => crearClasificador(config),
@@ -95,6 +96,7 @@ export async function atender(peticion, env) {
       consentimientoCaduca: c.consentimientoCaduca ?? null,
       errorCodigo: c.errorCodigo ?? null,
       ultimaImportacion: c.ultimaImportacion ?? null,
+      ultimoAviso: c.ultimoAviso ?? null,
       movimientos: await almacen.contar(),
       cursorMaximo: await almacen.seqActual(),
     });
@@ -123,6 +125,28 @@ export async function atender(peticion, env) {
     return responder({ guardada: true });
   }
 
+  if (ruta === 'GET /push/clave') {
+    return responder({ clave: (await obtenerVapid(almacen)).publica });
+  }
+
+  if (ruta === 'POST /push/suscribir') {
+    const s = (await peticion.json().catch(() => null))?.suscripcion;
+    if (!s?.endpoint || !/^https:\/\//.test(s.endpoint)) return responder({ error: 'SUSCRIPCION_INVALIDA' }, 400);
+    const lista = ((await almacen.leerEstado('suscripciones')) ?? []).filter((x) => x.endpoint !== s.endpoint);
+    lista.push({ endpoint: s.endpoint, keys: s.keys ?? null, alta: Date.now() });
+    await almacen.escribirEstado('suscripciones', lista.slice(-5));
+    return responder({ suscrito: true });
+  }
+
+  if (ruta === 'POST /push/probar') {
+    const lista = (await almacen.leerEstado('suscripciones')) ?? [];
+    if (!lista.length) return responder({ error: 'SIN_SUSCRIPCION' }, 409);
+    await almacen.guardarConexion({ ultimoAviso: { tipo: 'PRUEBA', ts: Date.now() } });
+    const vapid = await obtenerVapid(almacen);
+    const r = await enviarPush(lista[lista.length - 1], vapid, { sub: env.ORIGEN_PWA });
+    return responder({ enviado: r.ok, http: r.http });
+  }
+
   if (ruta === 'POST /sincronizar') {
     return responder(await ciclo(env, { forzar: true }));
   }
@@ -148,10 +172,24 @@ export default {
   },
 
   async scheduled(_evento, env, ctx) {
-    ctx.waitUntil(
-      ciclo(env)
-        .then((r) => console.log('ciclo:', r.resultado, r.errorCodigo ?? ''))
-        .catch((e) => console.error('ciclo:', e?.codigo ?? e?.name ?? 'ERROR')),
-    );
+    ctx.waitUntil(cronHorario(env));
   },
 };
+
+/** Cron: ciclo de importación y, después, avisos (D12). */
+export async function cronHorario(env, { ahora = Date.now(), fetch: f, proveedor } = {}) {
+  try {
+    const r = await ciclo(env, { ahora, ...(proveedor ? { proveedor } : {}) });
+    const almacen = crearAlmacen(env.DB);
+    const conexion = await almacen.conexion();
+    const { avisos, seguimiento } = decidirAvisos({ conexion, resultado: r, seguimiento: (await almacen.leerEstado('seguimientoAvisos')) ?? {}, ahora });
+    await almacen.escribirEstado('seguimientoAvisos', seguimiento);
+    const enviado = await avisar({ almacen, avisos, sub: env.ORIGEN_PWA, fetch: f, ahora });
+    console.log('ciclo:', r.resultado, r.errorCodigo ?? '', '| avisos:', avisos.map((a) => a.tipo).join(',') || '-', enviado.enviados ?? 0);
+    return { ciclo: r, avisos, enviados: enviado.enviados ?? 0 };
+  } catch (e) {
+    console.error('ciclo:', e?.codigo ?? e?.name ?? 'ERROR');
+    return { error: e?.codigo ?? 'ERROR' };
+  }
+}
+

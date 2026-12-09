@@ -35,21 +35,37 @@ no hay una segunda implementación de fechas ni importes.
 | `POST /sincronizar` | Token |
 | `POST /revocar` | Token |
 
-## Desplegar (cuando la Fase 7 permita emparejar el iPhone)
+## Desplegar desde el móvil (GitHub Actions)
 
-Sin dispositivo emparejado la pasarela no guarda nada, así que desplegarla antes
-no aporta. Pasos, todos con el plan gratuito de Cloudflare:
+Todo con el plan gratuito de Cloudflare. Una sola vez:
 
-1. Cuenta en cloudflare.com.
-2. `npx wrangler d1 create finc-banco` y pegar el `database_id` en `wrangler.toml`.
-3. `npx wrangler d1 execute finc-banco --remote --file=esquema.sql`
-4. Secretos: `npx wrangler secret put PLUGGY_CLIENT_ID` (y `PLUGGY_CLIENT_SECRET`,
-   `PLUGGY_ITEM_ID`, `CODIGO_EMPAREJAR`: una frase aleatoria de 24+ caracteres
-   que solo tú conoces).
-5. `npx wrangler deploy`
+1. **Cuenta en cloudflare.com.** Entra una vez en *Workers & Pages* para que
+   Cloudflare te asigne tu subdominio `….workers.dev`.
+2. **Token de API**: *My Profile → API Tokens → Create Token*, plantilla
+   «Edit Cloudflare Workers», y añade el permiso **Account · D1 · Edit**.
+3. **Id de cuenta**: aparece en *Workers & Pages*, a la derecha («Account ID»).
+4. **Secretos del repositorio** (Settings → Secrets and variables → Actions):
+   `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `PLUGGY_CLIENT_ID`,
+   `PLUGGY_CLIENT_SECRET`, `PLUGGY_ITEM_ID` y `CODIGO_EMPAREJAR` (una frase
+   larga, 24+ caracteres, que solo tú conoces: la pedirá FINC al emparejar).
+5. El despliegue se lanza al cambiar `pasarela/.desplegar`. El resumen de la
+   ejecución en Actions muestra la **dirección de tu pasarela**.
 
-Si no tienes ordenador, se hará con un flujo de GitHub Actions que lee esos
-mismos secretos del repositorio.
+Después, en FINC: Ajustes → Nubank → dirección + código → **Emparejar**, y
+**Activar avisos** (con FINC añadida a la pantalla de inicio).
+
+El flujo (`.github/workflows/desplegar-pasarela.yml`) pasa las pruebas, crea
+la base D1 si no existe, aplica `esquema.sql`, despliega y carga los secretos.
+No imprime ningún secreto: el repositorio es público.
+
+## Avisos push
+
+El push llega vacío; el iPhone pregunta a la pasarela qué pasó (`/estado`,
+con su token) y escribe el aviso. Claves VAPID: las genera la pasarela la
+primera vez y las guarda en D1. Cuándo se avisa: `src/push.js`
+(`decidirAvisos`): movimientos por clasificar, autorización caducada o a 30/7/1
+días de caducar, más de un día sin sincronizar, resumen diario 07:00 (São Paulo)
+y semanal los lunes.
 
 ## Fase 4: la sonda
 

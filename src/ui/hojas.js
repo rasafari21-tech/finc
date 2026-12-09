@@ -1102,6 +1102,12 @@ export function seccionNubank({ banco, config, ajustes }) {
         <span class="s">Lo anterior se guarda como historial, sin tocar los techos.</span></div>
       ${banco.ultimoError ? `<div class="fila"><span class="t">Último error</span><span class="v">${esc(banco.ultimoError.codigo)}</span><span class="s">${esc(fechaHora(banco.ultimoError.ts))}</span></div>` : ''}
     </div>
+    <p style="font-size:13px;margin-top:10px">${banco.avisos?.activos
+      ? 'Avisos activados en este iPhone: te llegará uno cuando haya movimientos que clasificar, si falla la conexión o caduca la autorización, y el resumen de las 07:00.'
+      : 'Activa los avisos para enterarte con FINC cerrada. En iPhone hace falta tener FINC añadida a la pantalla de inicio (iOS 16.4 o posterior).'}</p>
+    <div class="botones" style="margin-top:0">
+      <button class="btn" data-accion="banco-avisos">${banco.avisos?.activos ? 'Enviar aviso de prueba' : 'Activar avisos'}</button>
+    </div>
     <div class="botones" style="margin-top:8px">
       <button class="btn principal" data-accion="banco-sincronizar">Sincronizar ahora</button>
       ${banco.pendientes ? `<button class="btn" data-accion="banco-pendiente">Clasificar ${banco.pendientes}</button>` : ''}

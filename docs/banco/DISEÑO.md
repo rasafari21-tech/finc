@@ -265,13 +265,22 @@ futuras llegan por adelantado y el signo de los importes en cuentas de tarjeta.
 
 ## 7. Avisos
 
-Web Push sin carga cifrada: solo una plantilla y conteos, nunca cifras.
-Plantillas: `RESUMEN_DIARIO` (a las 07:00, con lo importado en las últimas 24 h), `RESUMEN_SEMANAL`, `INTEGRACION_FALLA`,
-`REAUTORIZAR` (30, 7 y 1 días antes de que caduque el consentimiento). El
-manejador `push` de `sw.js` ya existe. Requiere iOS 16.4+ y la app añadida a la
-pantalla de inicio.
+Web Push **sin carga**: el push no lleva datos. El Service Worker del iPhone,
+al recibirlo, lee el token de IndexedDB, pide `/estado` a la pasarela y
+escribe el aviso con `ultimoAviso`. Ningún dato pasa por el servicio de push
+de Apple. VAPID (ES256, WebCrypto) generado y guardado por la pasarela en D1.
 
----
+| Aviso | Cuándo | Texto (ejemplo) |
+|---|---|---|
+| `POR_CLASIFICAR` | Al importar, si hay movimientos que necesitan tu decisión (D12) | «5 movimientos nuevos · 3 necesitan tu clasificación» → abre FINC preguntando |
+| `REAUTORIZAR` | Autorización caducada (como mucho uno al día) | «La autorización caducó…» |
+| `CADUCA_30/7/1` | A 30, 7 y 1 día de caducar (una vez cada uno) | «Caduca en 7 días…» |
+| `FALLA` | Más de 26 h sin sincronizar con error | «Hace más de un día que no llegan datos» |
+| `RESUMEN_DIARIO` | 07:00 São Paulo, si hubo movimientos | «Ayer: 8 movimientos, 2 por clasificar» |
+| `RESUMEN_SEMANAL` | Lunes 07:00 | «Tu semana con Nubank: 40 movimientos…» |
+
+Requiere iOS 16.4+ y FINC añadida a la pantalla de inicio. Con FINC abierta,
+además, el aviso del panel y la hoja «Pendiente» se abren solos.
 
 ## 8. Modelo de amenazas (resumen)
 

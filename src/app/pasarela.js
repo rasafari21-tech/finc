@@ -145,6 +145,23 @@ export function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalT
       }
     },
 
+    // --- avisos push (D12) ---------------------------------------------
+
+    /** Clave pública VAPID de tu pasarela, para suscribir este iPhone. */
+    async claveAvisos() {
+      return (await pedir('/push/clave')).clave;
+    },
+
+    async suscribirAvisos(suscripcion) {
+      await pedir('/push/suscribir', { metodo: 'POST', cuerpo: { suscripcion } });
+      await repo.guardarEstadoBanco({ avisos: { activos: true, desde: reloj.ahora() } });
+      return { ok: true };
+    },
+
+    async probarAvisos() {
+      return pedir('/push/probar', { metodo: 'POST' });
+    },
+
     /** Revoca: la pasarela vacía su D1 y este iPhone olvida la clave. El libro no se toca. */
     async revocar() {
       try {

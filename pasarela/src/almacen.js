@@ -47,6 +47,14 @@ export function crearAlmacen(db) {
       await db.batch([db.prepare('DELETE FROM movimientos'), db.prepare('DELETE FROM estado')]);
     },
 
+    // --- estado genérico (VAPID, suscripciones, seguimiento de avisos) -------
+
+    leerEstado: (clave) => leer(clave),
+
+    async escribirEstado(clave, valor) {
+      await escribir(clave, valor).run();
+    },
+
     // --- configuración bancaria (D12) --------------------------------------
 
     configBanco: () => leer(CLAVE_CONFIG),

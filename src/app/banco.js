@@ -470,6 +470,7 @@ export function crearBanco(repo, comandos, reloj) {
       reposicion: recordatorio(e.deudas, { formato: formatear }),
       deudaCents: totalPendiente(e.deudas),
       importarDesde: e.importarDesde ?? null,
+      avisos: e.avisos ?? null,
     };
   }
 
