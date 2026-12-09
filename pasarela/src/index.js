@@ -14,7 +14,7 @@ import { crearAlmacen } from './almacen.js';
 import { crearProveedorPluggy } from './adaptadores/pluggy.js';
 import { cifrar, importarClavePublica } from './cifrado.js';
 import { ejecutarCiclo } from './sincronizar.js';
-import { codigoValido, tokenValido, nuevoToken, cabecerasCors, limpiarCodigo } from './acceso.js';
+import { codigoValido, tokenValido, nuevoToken, cabecerasCors, limpiarCodigo, LONGITUD_MINIMA_CODIGO } from './acceso.js';
 import { sha256Hex } from './proveedor.js';
 import { crearClasificador } from '../../src/dominio/banco/clasificar.js';
 import { obtenerVapid, decidirAvisos, avisar, enviarPush } from './push.js';
@@ -64,6 +64,12 @@ export async function atender(peticion, env) {
 
   if (ruta === 'POST /emparejar') {
     const cuerpo = await peticion.json().catch(() => null);
+    // Distinguir «no hay código configurado» de «no coincide»: solo dice si
+    // el secreto existe y es válido, nunca nada de su contenido.
+    if (String(env.CODIGO_EMPAREJAR ?? '').trim().length < LONGITUD_MINIMA_CODIGO) {
+      await almacen.anotar('EMPAREJAR', 'SIN_CODIGO_CONFIGURADO');
+      return responder({ error: 'PASARELA_SIN_CODIGO' }, 503);
+    }
     if (!(await codigoValido(cuerpo?.codigo, env.CODIGO_EMPAREJAR))) {
       await almacen.anotar('EMPAREJAR', 'CODIGO_INVALIDO');
       return responder({ error: 'CODIGO_INVALIDO' }, 403);
