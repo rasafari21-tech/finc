@@ -302,7 +302,9 @@ export function paraPublicar(informe) {
 // =========================================================================
 
 function exigir(nombre) {
-  const v = process.env[nombre];
+  // Copiar desde el móvil suele arrastrar un espacio o un salto de línea al
+  // final, invisible en el formulario y suficiente para que Pluggy dé 401.
+  const v = (process.env[nombre] ?? '').trim();
   if (!v) {
     console.error(`Falta la variable de entorno ${nombre}.`);
     process.exit(2);
@@ -327,7 +329,9 @@ async function main() {
   });
   llamadas.push({ ruta: 'POST /auth', http: auth.status });
   if (!auth.ok) {
+    // Longitudes, nunca valores: ayudan a ver si un secreto está cortado o es otro campo.
     console.error(`La autenticación falló (HTTP ${auth.status}). Revisa CLIENT_ID y CLIENT_SECRET.`);
+    console.error(`Longitudes recibidas: CLIENT_ID=${clientId.length}, CLIENT_SECRET=${clientSecret.length}, ITEM_ID=${itemId.length}.`);
     process.exit(1);
   }
   const { apiKey } = await auth.json();
