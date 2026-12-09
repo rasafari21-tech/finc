@@ -6,7 +6,7 @@
  * es la fuente de verdad y el dominio nunca sale del dispositivo.
  */
 
-const VERSION = 'v24';
+const VERSION = 'v25';
 const SHELL = `shell-${VERSION}`;
 const ASSETS = `assets-${VERSION}`;
 
@@ -219,6 +219,9 @@ self.addEventListener('push', (evento) => {
         /* sin red o sin datos: aviso genérico */
       }
       const [titulo, cuerpo, abrir] = textoDeAviso(aviso);
+      // Si FINC está abierta, que traiga ya lo nuevo.
+      const abiertas = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const c of abiertas) c.postMessage({ type: 'BANCO_AVISO', tipo: aviso?.tipo ?? null });
       await self.registration.showNotification(titulo, {
         body: cuerpo,
         icon: './iconos/icono-180.png?v=2',

@@ -94,6 +94,17 @@ async function arrancar() {
   // Sin bloquear la apertura: los movimientos del banco llegan detrás. Si se
   // abrió desde un aviso de «por clasificar», se pregunta en cuanto lleguen.
   const desdeAviso = new URLSearchParams(location.search).get('abrir') === 'pendientes';
+  // Sincronización automática con la app abierta (las tres vías además de
+  // abrirla y volver a ella): cada 10 minutos si está en primer plano, al
+  // volver la conexión y cuando llega un aviso de Nubank.
+  setInterval(() => {
+    if (!document.hidden) sincronizarBanco();
+  }, ESPERA_SYNC_AUTO_MS + 5_000);
+  window.addEventListener('online', () => sincronizarBanco({ forzar: true }));
+  navigator.serviceWorker?.addEventListener('message', (evento) => {
+    if (evento.data?.type === 'BANCO_AVISO') sincronizarBanco({ forzar: true });
+  });
+
   sincronizarBanco({ forzar: desdeAviso }).then(async () => {
     if (desdeAviso && !estado.get().hoja) await abrirPendiente();
   });
@@ -1355,7 +1366,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-export const VERSION_APP = 'v24';
+export const VERSION_APP = 'v25';
 
 let registroSW = null;
 let recargaPendiente = false;
