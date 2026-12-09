@@ -48,8 +48,10 @@ Todo con el plan gratuito de Cloudflare. Una sola vez:
    `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `PLUGGY_CLIENT_ID`,
    `PLUGGY_CLIENT_SECRET`, `PLUGGY_ITEM_ID` y `CODIGO_EMPAREJAR` (una frase
    larga, 24+ caracteres, que solo tú conoces: la pedirá FINC al emparejar).
-5. El despliegue se lanza al cambiar `pasarela/.desplegar`. El resumen de la
-   ejecución en Actions muestra la **dirección de tu pasarela**.
+5. El despliegue se lanza solo al unir a `main` cambios de la pasarela, y a
+   mano con **Actions → desplegar-pasarela → Run workflow** (por ejemplo tras
+   cambiar un secreto: GitHub no avisa cuando cambian). El resumen de la
+   ejecución muestra la **dirección de tu pasarela**.
 
 Después, en FINC: Ajustes → Nubank → dirección + código → **Emparejar**, y
 **Activar avisos** (con FINC añadida a la pantalla de inicio).
