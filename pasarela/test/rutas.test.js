@@ -48,11 +48,14 @@ test('emparejar con código erróneo: 403', async () => {
   assert.equal(r.status, 403);
 });
 
-test('emparejar con un código demasiado corto en el servidor: siempre 403', async () => {
-  const env = { ...entorno(), CODIGO_EMPAREJAR: 'corto' };
+test('pasarela sin código configurado (o demasiado corto): 503 PASARELA_SIN_CODIGO', async () => {
   const par = await generarParDispositivo();
-  const r = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: 'corto', clavePublica: par.publicaJwk } });
-  assert.equal(r.status, 403);
+  for (const CODIGO_EMPAREJAR of ['corto', undefined, '']) {
+    const env = { ...entorno(), CODIGO_EMPAREJAR };
+    const r = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: 'corto', clavePublica: par.publicaJwk } });
+    assert.equal(r.status, 503);
+    assert.equal((await r.json()).error, 'PASARELA_SIN_CODIGO');
+  }
 });
 
 test('emparejar con clave inválida: 400', async () => {

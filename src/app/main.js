@@ -981,7 +981,7 @@ const acciones = {
     }
     const r = await pasarela.emparejar(url, codigo);
     if (!r.ok) {
-      const textos = { URL_INVALIDA: 'Esa dirección no parece la de tu pasarela (…workers.dev).', CODIGO_INVALIDO: 'El código no coincide con el de la pasarela.', CODIGO_YA_USADO: 'Ese código ya se usó. Para emparejar de nuevo hace falta uno nuevo.', SIN_RED: 'Sin conexión con la pasarela.' };
+      const textos = { URL_INVALIDA: 'Esa dirección no parece la de tu pasarela (…workers.dev).', CODIGO_INVALIDO: 'El código no coincide con el de la pasarela.', CODIGO_YA_USADO: 'Ese código ya se usó. Para emparejar de nuevo hace falta uno nuevo.', PASARELA_SIN_CODIGO: 'La pasarela no tiene código de emparejar cargado. Vuelve a desplegarla.', SIN_RED: 'Sin conexión con la pasarela.' };
       brindar(textos[r.codigo] ?? `No se pudo emparejar (${r.codigo}).`);
       return;
     }
@@ -1320,7 +1320,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-export const VERSION_APP = 'v19';
+export const VERSION_APP = 'v20';
 
 let registroSW = null;
 let recargaPendiente = false;
