@@ -118,7 +118,9 @@ export async function ejecutarCiclo({ almacen, proveedor, cifrar, importarClave,
       const desde = config?.importarDesde ?? null;
       if (clasificador && (!desde || mov.localDate >= desde)) {
         const accion = clasificador.clasificar(mov).accion;
-        if (accion === 'pendiente' || accion === 'aporte') porDecidir += 1;
+        // Los aportes a Caixinha ya no se preguntan: el iPhone deduce a cuál
+        // fueron con tus metas (elegirCaixinha). Solo cuenta lo que no tiene regla.
+        if (accion === 'pendiente') porDecidir += 1;
       }
     }
     cambios.push({

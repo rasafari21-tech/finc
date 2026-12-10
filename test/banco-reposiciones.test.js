@@ -139,3 +139,49 @@ test('los destinos de Caixinha salen de tu configuración, no de una lista fija'
   assert.equal(r.resultado.tipo, 'pendiente');
   assert.deepEqual(r.resultado.opciones, soloReserva);
 });
+
+// =========================================================================
+// ¿A qué Caixinha fue? (elegirCaixinha)
+// =========================================================================
+
+import { elegirCaixinha } from '../src/dominio/banco/reposiciones.js';
+
+const DESTINOS = [
+  { bucket: 'INVERSION', destinoId: 'cachinha' },
+  { bucket: 'RESERVA', destinoId: 'cachinha' },
+  { bucket: 'RECOMPENSAS', destinoId: 'plan-hotel' },
+];
+const ORDEN = ['RESERVA', 'INVERSION', 'RECOMPENSAS', 'ESENCIALES'];
+const METAS = { RESERVA: 13500, INVERSION: 22500, RECOMPENSAS: 9000, ESENCIALES: 45000 };
+const HOLGADO = { RESERVA: 100000, INVERSION: 100000, RECOMPENSAS: 100000 };
+const elegir = (importeCents, extra = {}) => elegirCaixinha({ importeCents, destinos: DESTINOS, metas: METAS, margenes: HOLGADO, orden: ORDEN, ...extra });
+
+test('elegirCaixinha: el importe de una meta entera la identifica (135/225/90 sobre 900)', () => {
+  assert.equal(elegir(13500).bucket, 'RESERVA');
+  assert.equal(elegir(22500).bucket, 'INVERSION');
+  assert.deepEqual(elegir(9000), { bucket: 'RECOMPENSAS', destinoId: 'plan-hotel', regla: 'COMPLETA_META' });
+  // Aunque esa meta ya tenga algo, el importe entero de la meta sigue identificándola.
+  assert.deepEqual(elegir(9000, { enviado: { RECOMPENSAS: 1000 } }), { bucket: 'RECOMPENSAS', destinoId: 'plan-hotel', regla: 'IMPORTE_DE_META' });
+});
+
+test('elegirCaixinha: completar lo que falta gana a todo lo demás', () => {
+  const r = elegir(4000, { enviado: { RESERVA: 13500, INVERSION: 18500 } });
+  assert.deepEqual(r, { bucket: 'INVERSION', destinoId: 'cachinha', regla: 'COMPLETA_META' });
+});
+
+test('elegirCaixinha: sin coincidencia exacta, la primera meta sin completar en tu orden', () => {
+  assert.equal(elegir(5000).bucket, 'RESERVA');
+  assert.equal(elegir(5000, { enviado: { RESERVA: 13500 } }).bucket, 'INVERSION');
+  assert.equal(elegir(5000, { enviado: { RESERVA: 13500, INVERSION: 22500 } }).bucket, 'RECOMPENSAS');
+});
+
+test('elegirCaixinha: metas llenas → primer techo con margen; sin margen → null (pregunta)', () => {
+  const llenas = { RESERVA: 13500, INVERSION: 22500, RECOMPENSAS: 9000 };
+  assert.equal(elegir(5000, { enviado: llenas }).regla, 'CABE_EN_TECHO');
+  assert.equal(elegir(5000, { enviado: llenas, margenes: { RESERVA: 0, INVERSION: 100, RECOMPENSAS: 0 } }), null);
+});
+
+test('elegirCaixinha: dos Caixinhas del mismo techo son ambiguas y no se eligen solas', () => {
+  const destinos = [{ bucket: 'RESERVA', destinoId: 'cachinha' }, { bucket: 'RESERVA', destinoId: 'otra' }];
+  assert.equal(elegirCaixinha({ importeCents: 13500, destinos, metas: METAS, margenes: HOLGADO, orden: ORDEN }), null);
+});

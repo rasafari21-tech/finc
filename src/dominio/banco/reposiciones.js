@@ -114,6 +114,57 @@ export function resolverAporte({ aporte, deudas, manuales = [], destinosCaixinha
   };
 }
 
+/**
+ * ¿A qué Caixinha fue? Nubank no lo dice (Pluggy da cada aporte como un CDB
+ * suelto, sin nombre de Caixinha), así que se deduce de tus metas, siempre
+ * con las mismas reglas y en este orden:
+ *
+ *   1. COMPLETA_META   el importe es justo lo que le falta a una meta.
+ *   2. IMPORTE_DE_META el importe es justo una meta entera (135 = Reserva…).
+ *   3. FALTA_EN_META   la primera meta, en tu orden de llenado, que aún no
+ *                      está completa y en la que cabe entero.
+ *   4. CABE_EN_TECHO   el primer techo, en ese orden, con margen para él.
+ *
+ * Si ninguna regla da exactamente una Caixinha, devuelve null y FINC pregunta.
+ * Un techo con dos destinos en Caixinha es ambiguo: nunca se elige solo.
+ *
+ * @param {Object} p
+ * @param {number} p.importeCents          lo que queda del aporte tras reponer
+ * @param {Array<{bucket, destinoId}>} p.destinos  tus Caixinhas configuradas
+ * @param {Object} p.metas      meta del mes por techo (céntimos)
+ * @param {Object} p.enviado    ya aportado este mes a cada techo (céntimos)
+ * @param {Object} p.margenes   techo − gastado por techo (céntimos)
+ * @param {string[]} p.orden    orden de llenado
+ * @returns {{bucket, destinoId, regla: string} | null}
+ */
+export function elegirCaixinha({ importeCents, destinos, metas = {}, enviado = {}, margenes = {}, orden = [] }) {
+  if (!(importeCents > 0)) return null;
+  const porTecho = new Map();
+  for (const d of destinos) porTecho.set(d.bucket, [...(porTecho.get(d.bucket) ?? []), d]);
+  const unicos = [...porTecho.values()].filter((l) => l.length === 1).map(([d]) => d);
+  const enOrden = [...unicos].sort((a, b) => idx(orden, a.bucket) - idx(orden, b.bucket));
+  const meta = (d) => metas[d.bucket] ?? 0;
+  const falta = (d) => Math.max(0, meta(d) - (enviado[d.bucket] ?? 0));
+  const cabe = (d) => (margenes[d.bucket] ?? 0) >= importeCents;
+  const solo = (lista, regla) => (lista.length === 1 ? { bucket: lista[0].bucket, destinoId: lista[0].destinoId, regla } : null);
+
+  return (
+    solo(unicos.filter((d) => falta(d) > 0 && falta(d) === importeCents), 'COMPLETA_META') ??
+    solo(unicos.filter((d) => meta(d) > 0 && meta(d) === importeCents), 'IMPORTE_DE_META') ??
+    primero(enOrden.filter((d) => falta(d) >= importeCents && cabe(d)), 'FALTA_EN_META') ??
+    primero(enOrden.filter(cabe), 'CABE_EN_TECHO')
+  );
+}
+
+function idx(orden, b) {
+  const i = orden.indexOf(b);
+  return i < 0 ? orden.length : i;
+}
+
+function primero(lista, regla) {
+  return lista.length ? { bucket: lista[0].bucket, destinoId: lista[0].destinoId, regla } : null;
+}
+
 /** Texto del recordatorio, o null si no hay nada que reponer. */
 export function recordatorio(deudas, { formato = formatear } = {}) {
   const abiertasYa = abiertas(deudas);
