@@ -174,6 +174,7 @@ test('credenciales rechazadas: FALLO con AUTH_401 en la conexión', async () => 
   const r = await ciclo();
   assert.equal(r.errorCodigo, 'AUTH_401');
   assert.equal((await almacen.conexion()).errorCodigo, 'AUTH_401');
+  assert.equal((await almacen.conexion()).errorDetalle, 'CLIENT_SECRET_EXPIRED');
 });
 
 test('la bitácora solo guarda códigos y conteos', async () => {

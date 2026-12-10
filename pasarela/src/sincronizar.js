@@ -170,6 +170,7 @@ export async function ejecutarCiclo({ almacen, proveedor, cifrar, importarClave,
     ultimoRefrescoImportado: estado.ultimoRefresco,
     ultimaSyncOk: ahora,
     errorCodigo: null,
+    errorDetalle: null,
     ultimaImportacion: { ts: ahora, nuevos, porDecidir: clasificador ? porDecidir : null, avisado: false },
   });
   await almacen.anotar('IMPORTACION', descargaSospechosa ? 'DESCARGA_SOSPECHOSA' : 'OK', cambios.length, ahora);
@@ -180,7 +181,10 @@ export async function ejecutarCiclo({ almacen, proveedor, cifrar, importarClave,
 
 async function fallo(almacen, e, ahora) {
   const codigo = e?.codigo ?? 'DESCONOCIDO';
-  await almacen.guardarConexion({ errorCodigo: codigo, ultimoFallo: ahora });
+  // El detalle es el código del proveedor (p. ej. CLIENT_SECRET_EXPIRED): no
+  // contiene ningún secreto y dice exactamente qué falla.
+  const detalle = typeof e?.detalle === 'string' ? e.detalle.slice(0, 60) : null;
+  await almacen.guardarConexion({ errorCodigo: codigo, errorDetalle: detalle, ultimoFallo: ahora });
   await almacen.anotar('FALLO', codigo, null, ahora);
   return { resultado: 'FALLO', errorCodigo: codigo };
 }
