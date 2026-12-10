@@ -316,3 +316,26 @@ test('el adelanto se ve en el historial como «Adelanto de sueldo (Caixa)» con 
   assert.equal(m.localDate, '2026-11-28');
   assert.equal(m.categoryId, 'nomina');
 });
+
+test('una reconstrucción sin datos del banco no cuenta: cuando llegan, el mes se rehace bien', async () => {
+  const { reloj, comandos, banco, repo } = await montar('2026-12-02T12:00:00Z', { ciclo: false });
+  await comandos.configurarCiclo({ activo: true });
+  await banco.config.fijarAdelanto([ISPB_CAIXA]);
+  // pasarela sin datos (p. ej. AUTH_401): bandeja vacía
+  assert.equal(await banco.asegurarMesDesdeBanco(), null);
+  // a mano: el botón con la bandeja vacía tampoco la da por hecha
+  await banco.reconstruirMes();
+  assert.equal((await repo.estadoBanco()).reconstruidoConDatos, undefined);
+  // llegan los datos
+  reloj.fijar('2026-12-10T12:00:00Z');
+  const llegan = [desdeCaixa(200, '2026-11-25'), deCliente(700, '2026-12-05')];
+  await banco.recibir(llegan.map((m, i) => ({ seq: i + 1, idExterno: m.idExterno, eliminado: false, mov: m })));
+  const r = await banco.asegurarMesDesdeBanco();
+  assert.equal(r.ok, true);
+  assert.equal(r.inicio, '2026-11-25');
+  const dic = await comandos.periodoActual();
+  assert.equal(dic.inicio, '2026-11-25');
+  assert.equal(dic.ingresoTotal, u(900));
+  assert.deepEqual(dic.techos, { ESENCIALES: u(450), INVERSION: u(225), RESERVA: u(135), RECOMPENSAS: u(90) });
+  assert.equal(await banco.asegurarMesDesdeBanco(), null);
+});

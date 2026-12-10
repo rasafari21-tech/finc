@@ -678,7 +678,10 @@ export function crearBanco(repo, comandos, reloj) {
         const abonos = d.abonos.filter((a) => a.fecha < inicio);
         return { ...d, abonos, pendienteCents: d.importeCents - abonos.reduce((t, a) => t + a.cents, 0) };
       });
-    await repo.guardarEstadoBanco({ deudas, importarDesde: inicio, ...(conCiclo ? { reconstruidoPeriodo: abierto.id } : {}) });
+    // Solo cuenta como hecha si había datos del banco con los que rehacer el mes:
+    // una reconstrucción sin datos (p. ej. la pasarela aún no importaba) se repite.
+    const conDatos = (await repo.bancoTodos()).length > 0;
+    await repo.guardarEstadoBanco({ deudas, importarDesde: inicio, ...(conCiclo && conDatos ? { reconstruidoPeriodo: abierto.id, reconstruidoConDatos: true } : { reconstruidoPeriodo: null }) });
 
     const resumen = await procesar();
     await repo.agregarEvento({ tipo: 'MES_RECONSTRUIDO', periodId: abierto.id, detalle: { quitados, inicio } });
@@ -720,7 +723,9 @@ export function crearBanco(repo, comandos, reloj) {
     if (!ajustes?.ciclo?.activo) return null;
     const abierto = await comandos.periodoActual();
     const e = await repo.estadoBanco();
-    if (e.reconstruidoPeriodo === abierto.id) return null;
+    // Hecha y con datos: no se repite. Sin datos en la bandeja, esperar.
+    if (e.reconstruidoPeriodo === abierto.id && e.reconstruidoConDatos) return null;
+    if (!(await repo.bancoTodos()).length) return null;
     return reconstruirMes();
   }
 
