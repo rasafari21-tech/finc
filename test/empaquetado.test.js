@@ -150,7 +150,7 @@ test('prueba.html reparte un ingreso informal igual que la app', async () => {
     () => ventana.__auditor?.estado?.get?.().periodo && ventana.__auditor,
   );
 
-  // Sin tocar nada: mitad Esenciales, mitad Reserva (D19).
+  // Sin tocar nada: todo a Esenciales (D20).
   const defecto = await auditor.comandos.registrarIngreso({ importeCents: 2_000 });
   assert.equal(defecto.ok, true);
 
@@ -158,9 +158,9 @@ test('prueba.html reparte un ingreso informal igual que la app', async () => {
   // Object.prototype con los de este archivo: deepStrictEqual fallaria por
   // identidad de prototipo aunque los valores coincidan. Se compara el JSON.
   assert.deepEqual(JSON.parse(JSON.stringify(defecto.reparto)), {
-    ESENCIALES: 1_000,
+    ESENCIALES: 2_000,
     INVERSION: 0,
-    RESERVA: 1_000,
+    RESERVA: 0,
     RECOMPENSAS: 0,
   });
 

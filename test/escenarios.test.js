@@ -164,27 +164,27 @@ test('destinos · Esenciales sigue con categoría y nota libre', async () => {
 // Ingresos informales (§6 a §10)
 // =========================================================================
 
-test('informal · R$20 se reparten mitad y mitad sin preguntar', async () => {
+test('informal · R$20 van a Esenciales sin preguntar (D20)', async () => {
   const { comandos } = await montar('2026-09-10T09:00:00Z', { ingresoNormal: u(1_500) });
 
   const r = await comandos.registrarIngreso({ importeCents: u(20) });
   assert.equal(r.ok, true);
-  assert.equal(r.reparto[ESENCIALES], u(10));
-  assert.equal(r.reparto[RESERVA], u(10));
+  assert.equal(r.reparto[ESENCIALES], u(20));
+  assert.equal(r.reparto[RESERVA], 0);
   assert.equal(r.reparto[INVERSION], 0);
 
   const p = await comandos.periodoActual();
-  assert.equal(p.techos[ESENCIALES], u(750) + u(10), 'el techo crece con el ingreso');
+  assert.equal(p.techos[ESENCIALES], u(750) + u(20), 'el techo crece con el ingreso');
   assert.equal(p.ingresoTotal, u(1_500) + u(20));
 });
 
-test('informal · R$70 sin tocar nada va mitad y mitad, sin preguntar', async () => {
+test('informal · R$70 sin tocar nada va a Esenciales, sin preguntar', async () => {
   const { comandos, repo } = await montar('2026-09-10T09:00:00Z', { ingresoNormal: u(1_500) });
 
   const r = await comandos.registrarIngreso({ importeCents: u(70) });
   assert.equal(r.ok, true, 'ya no hay umbral ni hoja de preguntas');
-  assert.equal(r.reparto[ESENCIALES], u(35));
-  assert.equal(r.reparto[RESERVA], u(35));
+  assert.equal(r.reparto[ESENCIALES], u(70));
+  assert.equal(r.reparto[RESERVA], 0);
 
   const movs = await repo.movimientos({ periodId: (await comandos.periodoActual()).id });
   assert.equal(movs.filter((m) => m.claseIngreso === 'informal').length, 1);

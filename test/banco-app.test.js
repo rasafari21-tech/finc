@@ -101,14 +101,14 @@ test('recibir y procesar dos veces lo mismo no duplica el efecto', async () => {
   assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(50));
 });
 
-test('Pix recibido de un tercero: ingreso informal a Esenciales y Reserva (D5, D19)', async () => {
+test('Pix recibido de un tercero: ingreso informal a Esenciales (D5, D19, D20)', async () => {
   const { comandos, importar } = await montar();
   const antes = await comandos.periodoActual();
   await importar(pixRecibido({ importeCents: u(100) }));
   const despues = await comandos.periodoActual();
   assert.equal(despues.ingresoTotal - antes.ingresoTotal, u(100));
-  assert.equal(despues.techos.ESENCIALES - antes.techos.ESENCIALES, u(50));
-  assert.equal(despues.techos.RESERVA - antes.techos.RESERVA, u(50));
+  assert.equal(despues.techos.ESENCIALES - antes.techos.ESENCIALES, u(100));
+  assert.equal(despues.techos.RESERVA, antes.techos.RESERVA);
   assert.equal(despues.techos.INVERSION, antes.techos.INVERSION);
 });
 
@@ -291,8 +291,8 @@ test('D19: ingresos de 100 o más son ingreso base (llenan metas); menos de 100,
   assert.equal(p.techos.RESERVA - antes.techos.RESERVA, u(100), 'base: primero Reserva');
   await importar(pixRecibido({ importeCents: u(40) }));
   const q = await comandos.periodoActual();
-  assert.equal(q.techos.ESENCIALES - p.techos.ESENCIALES, u(20));
-  assert.equal(q.techos.RESERVA - p.techos.RESERVA, u(20));
+  assert.equal(q.techos.ESENCIALES - p.techos.ESENCIALES, u(40));
+  assert.equal(q.techos.RESERVA, p.techos.RESERVA);
 });
 
 test('aporte que repone en parte: solo el resto va a una Caixinha', async () => {
@@ -361,13 +361,13 @@ test('Pix a una persona sin nombre en Pluggy: se pregunta y la nota lleva el nom
   assert.equal(quienEs(pend.mov), 'Daimy Pom');
 });
 
-test('la reconstrucción automática v3 se ejecuta una sola vez', async () => {
+test('la reconstrucción automática v4 se ejecuta una sola vez', async () => {
   const { banco, repo, comandos, importar } = await montar();
   await comandos.configurarCiclo({ activo: true });
   await importar(supermercado());
   await repo.guardarEstadoBanco({ reconstruidoPeriodo: (await comandos.periodoActual()).id, reconstruidoConDatos: true });
   assert.ok(await banco.asegurarMesDesdeBanco()); // versión 1 guardada → rehace
-  assert.equal((await repo.estadoBanco()).reconstruccionVersion, 3);
+  assert.equal((await repo.estadoBanco()).reconstruccionVersion, 4);
   assert.equal(await banco.asegurarMesDesdeBanco(), null);
 });
 

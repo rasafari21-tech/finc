@@ -23,7 +23,7 @@ import { destinosDe } from '../dominio/destinos.js';
 import { POR_ID as CATEGORIAS } from '../dominio/categorias.js';
 
 /** Versión de la reconstrucción automática del mes: subirla rehace el mes una vez más. */
-export const VERSION_RECONSTRUCCION = 3;
+export const VERSION_RECONSTRUCCION = 4;
 
 /** D19: un ingreso desde este importe es parte del ingreso base (llena metas); por debajo, informal. */
 export const UMBRAL_INGRESO_BASE = 10_000;
@@ -844,6 +844,11 @@ export function crearBanco(repo, comandos, reloj) {
     }
     const tras = await repo.ajustes();
     const e = await estado();
+    // D20: meses sin sueldo (no te pagan los 700): diciembre y enero.
+    if (tras?.ciclo?.activo && !Array.isArray(tras.ciclo.mesesSinSueldo)) {
+      await comandos.configurarCiclo({ ...tras.ciclo, mesesSinSueldo: ['12', '01'] });
+      cambiado = true;
+    }
     // D18: los rescates del mes en curso no cuentan; desde el siguiente, se declaran.
     if (!e.rescatesDesdePeriodo) {
       await repo.guardarEstadoBanco({ rescatesDesdePeriodo: siguientePeriodo((await comandos.periodoActual()).id) });
