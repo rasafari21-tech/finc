@@ -664,7 +664,14 @@ async function sincronizarBanco({ forzar = false } = {}) {
   const antes = estado.get().banco?.pendientes ?? 0;
   syncEnCurso = (async () => {
     try {
+      const conf = await banco.asegurarConfiguracion({ emparejado: true });
+      if (conf.cambiado) pasarela.subirConfig().catch(() => null);
       const r = await pasarela.sincronizar({ forzar });
+      // El mes abierto se rige por el banco: la primera vez se reconstruye solo.
+      if (r.ok) {
+        const re = await banco.asegurarMesDesdeBanco();
+        if (re?.ok) brindar(`Mes rehecho con Nubank desde el ${re.inicio.slice(8, 10)}/${re.inicio.slice(5, 7)}.${re.pendientes ? ` ${re.pendientes} para clasificar.` : ''}`);
+      }
       await refrescar();
       const ahora = estado.get().banco?.pendientes ?? 0;
       if (r.ok && ahora > antes && !estado.get().hoja) await abrirPendiente();
@@ -1892,7 +1899,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-const VERSION_APP = 'v25';
+const VERSION_APP = 'v26';
 
 let registroSW = null;
 let recargaPendiente = false;
@@ -3753,6 +3760,9 @@ function crearComandos(repo, reloj) {
       const conInicio = { ...nuevo, inicio: fecha };
       await repo.guardarPeriodo(conInicio);
       await repo.agregarEvento({ tipo: 'CICLO_ANTICIPADO', periodId: conInicio.id, detalle: { inicio: fecha, cerrado: abierto.id } });
+      // Un mes que nace con el adelanto ya se construye desde el banco: no
+      // hace falta reconstruirlo.
+      await repo.guardarEstadoBanco({ reconstruidoPeriodo: conInicio.id });
       return { ok: true, periodo: conInicio, cierre: r };
     },
 
@@ -4398,7 +4408,7 @@ __m['src/app/banco.js'] = function (__e, __req) {
 
 const { crearClasificador } = __req('src/dominio/banco/clasificar.js');
 const { registrarRescate, resolverAporte, recordatorio, totalPendiente } = __req('src/dominio/banco/reposiciones.js');
-const { normalizarConfiguracion, configuracionPorDefecto } = __req('src/dominio/banco/propios.js');
+const { normalizarConfiguracion, configuracionPorDefecto, ISPB_CAIXA } = __req('src/dominio/banco/propios.js');
 const { normalizarTexto, soloDigitos } = __req('src/dominio/predicados.js');
 const { periodoDeFecha, anteriorPeriodo, diaDeFecha } = __req('src/dominio/periodo.js');
 const { DIA_ADELANTO_POR_DEFECTO } = __req('src/dominio/ciclo.js');
@@ -5062,11 +5072,50 @@ function crearBanco(repo, comandos, reloj) {
         const abonos = d.abonos.filter((a) => a.fecha < inicio);
         return { ...d, abonos, pendienteCents: d.importeCents - abonos.reduce((t, a) => t + a.cents, 0) };
       });
-    await repo.guardarEstadoBanco({ deudas, importarDesde: inicio });
+    await repo.guardarEstadoBanco({ deudas, importarDesde: inicio, ...(conCiclo ? { reconstruidoPeriodo: abierto.id } : {}) });
 
     const resumen = await procesar();
     await repo.agregarEvento({ tipo: 'MES_RECONSTRUIDO', periodId: abierto.id, detalle: { quitados, inicio } });
     return { ok: true, quitados, inicio, resumen, pendientes: (await pendientes()).length };
+  }
+
+  /**
+   * Automático (sin botones): con el iPhone emparejado, deja el sueldo en
+   * partes configurado (D14) si nunca se configuró, y actualiza el día del
+   * adelanto antiguo (25) al nuevo por defecto (20).
+   */
+  async function asegurarConfiguracion({ emparejado } = {}) {
+    if (!emparejado) return { cambiado: false };
+    const ajustes = await repo.ajustes();
+    let cambiado = false;
+    if (!ajustes?.ciclo) {
+      await comandos.configurarCiclo({ activo: true });
+      cambiado = true;
+    } else if (ajustes.ciclo.diaAdelanto === 25) {
+      await comandos.configurarCiclo({ ...ajustes.ciclo, diaAdelanto: DIA_ADELANTO_POR_DEFECTO });
+      cambiado = true;
+    }
+    const tras = await repo.ajustes();
+    const e = await estado();
+    if (tras?.ciclo?.activo && !(e.config.adelanto?.bancos ?? []).length) {
+      await config.fijarAdelanto([ISPB_CAIXA]);
+      cambiado = true;
+    }
+    return { cambiado };
+  }
+
+  /**
+   * Automático: el mes abierto se rige por el banco (D14, «el banco manda»).
+   * Se reconstruye una sola vez por mes; un mes que empezó con el adelanto ya
+   * nace del banco y no se toca.
+   */
+  async function asegurarMesDesdeBanco() {
+    const ajustes = await repo.ajustes();
+    if (!ajustes?.ciclo?.activo) return null;
+    const abierto = await comandos.periodoActual();
+    const e = await repo.estadoBanco();
+    if (e.reconstruidoPeriodo === abierto.id) return null;
+    return reconstruirMes();
   }
 
   /** Vuelve exactamente a como estaba todo antes de reconstruir. */
@@ -5083,7 +5132,7 @@ function crearBanco(repo, comandos, reloj) {
     return copia ? { ts: copia.ts, periodId: copia.periodId } : null;
   }
 
-  return { recibir, procesar, pendientes, resolver, resumen, estado, importarDesde, config, reconstruirMes, deshacerReconstruccion, hayCopiaReconstruccion };
+  return { recibir, procesar, pendientes, resolver, resumen, estado, importarDesde, config, reconstruirMes, deshacerReconstruccion, hayCopiaReconstruccion, asegurarConfiguracion, asegurarMesDesdeBanco };
 }
 
   __e.crearBanco = crearBanco;
@@ -9199,8 +9248,12 @@ const { diasEnPeriodo } = __req('src/dominio/periodo.js');
 /** Orden elegido: primero lo que se guarda, al final lo que se gasta. */
 const ORDEN_LLENADO_POR_DEFECTO = [RESERVA, INVERSION, RECOMPENSAS, ESENCIALES];
 
-/** Día del mes desde el que un adelanto de Caixa abre el ciclo siguiente. */
-const DIA_ADELANTO_POR_DEFECTO = 25;
+/**
+ * Día del mes desde el que un adelanto de Caixa abre el ciclo siguiente.
+ * 20: en el historial real los adelantos llegaron los días 24, 25 y 29; otros
+ * ingresos de Caixa a mitad de mes (6, 19) no deben abrir el mes.
+ */
+const DIA_ADELANTO_POR_DEFECTO = 20;
 
 /**
  * Metas por techo: meta × pesos, por resto mayor para que sumen exacto.

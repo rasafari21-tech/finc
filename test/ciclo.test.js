@@ -260,3 +260,46 @@ test('reconstruir conserva tus decisiones de «no contarlo» y «entre mis cuent
   assert.equal((await repo.bancoRegistro(otro.idExterno)).estado, 'interno');
   assert.ok(delBanco.length);
 });
+
+// =========================================================================
+// Automático: sin botones
+// =========================================================================
+
+test('sin emparejar no se activa nada; emparejado, el sueldo en partes queda configurado solo', async () => {
+  const { comandos, banco, repo } = await montar('2026-12-02T12:00:00Z', { ciclo: false });
+  assert.equal((await banco.asegurarConfiguracion({ emparejado: false })).cambiado, false);
+  assert.equal((await repo.ajustes()).ciclo, undefined);
+  assert.equal((await banco.asegurarConfiguracion({ emparejado: true })).cambiado, true);
+  const a = await repo.ajustes();
+  assert.equal(a.ciclo.activo, true);
+  assert.equal(a.ciclo.diaAdelanto, 20);
+  assert.deepEqual((await banco.config.leer()).adelanto.bancos, [ISPB_CAIXA]);
+  assert.equal((await banco.asegurarConfiguracion({ emparejado: true })).cambiado, false);
+  assert.ok(comandos);
+});
+
+test('un ciclo configurado con el día 25 antiguo pasa al 20', async () => {
+  const { repo, banco, comandos } = await montar('2026-12-02T12:00:00Z', { ciclo: false });
+  await comandos.configurarCiclo({ activo: true, diaAdelanto: 25 });
+  await banco.asegurarConfiguracion({ emparejado: true });
+  assert.equal((await repo.ajustes()).ciclo.diaAdelanto, 20);
+});
+
+test('el mes se rehace con el banco una sola vez, sin botones', async () => {
+  const { banco, comandos } = await mesComoElTuyo();
+  const r1 = await banco.asegurarMesDesdeBanco();
+  assert.equal(r1.ok, true);
+  assert.equal(r1.inicio, '2026-11-28');
+  const tras = await comandos.periodoActual();
+  // apuntas algo a mano después: la siguiente sincronización no lo borra
+  await comandos.registrarGasto({ bucket: 'ESENCIALES', categoryId: 'mercado', importeCents: u(7) });
+  assert.equal(await banco.asegurarMesDesdeBanco(), null);
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, tras.totales.ESENCIALES + u(7));
+});
+
+test('un mes que empieza con el adelanto ya nace del banco: no se reconstruye', async () => {
+  const { reloj, comandos, banco } = await montar();
+  reloj.fijar('2026-11-28T18:00:00Z');
+  await comandos.iniciarCicloAnticipado('2026-11-28');
+  assert.equal(await banco.asegurarMesDesdeBanco(), null);
+});

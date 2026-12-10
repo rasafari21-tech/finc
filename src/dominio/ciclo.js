@@ -17,8 +17,12 @@ import { diasEnPeriodo } from './periodo.js';
 /** Orden elegido: primero lo que se guarda, al final lo que se gasta. */
 export const ORDEN_LLENADO_POR_DEFECTO = [RESERVA, INVERSION, RECOMPENSAS, ESENCIALES];
 
-/** Día del mes desde el que un adelanto de Caixa abre el ciclo siguiente. */
-export const DIA_ADELANTO_POR_DEFECTO = 25;
+/**
+ * Día del mes desde el que un adelanto de Caixa abre el ciclo siguiente.
+ * 20: en el historial real los adelantos llegaron los días 24, 25 y 29; otros
+ * ingresos de Caixa a mitad de mes (6, 19) no deben abrir el mes.
+ */
+export const DIA_ADELANTO_POR_DEFECTO = 20;
 
 /**
  * Metas por techo: meta × pesos, por resto mayor para que sumen exacto.
