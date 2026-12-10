@@ -21,6 +21,7 @@ export const CATALOGO = [
   cat('internet', 'Internet y telefonía', 'servicios', ESENCIALES, ['internet', 'telefono', 'movil']),
   cat('mercado', 'Supermercado', 'mercado', ESENCIALES, ['supermercado', 'mercado', 'compra']),
   cat('alimentacion', 'Comida diaria', 'alimentacion', ESENCIALES, ['comida', 'almuerzo', 'comedor']),
+  cat('otros-esenciales', 'Otros (sin clasificar)', 'otros', ESENCIALES, ['otros']),
   cat('transporte', 'Transporte al trabajo', 'transporte', ESENCIALES, ['bus', 'metro', 'gasolina', 'combustible']),
   cat('salud', 'Salud y medicamentos', 'salud', ESENCIALES, ['medico', 'farmacia', 'medicamento']),
   cat('seguros', 'Seguros', 'seguros', ESENCIALES, ['seguro', 'poliza']),

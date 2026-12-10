@@ -128,7 +128,7 @@ test('transferencia a una cuenta habilitada: interna, el libro no cambia (D9)', 
 // =========================================================================
 
 test('Pix a una persona sin regla: pendiente; respondes y «recuerdas» para la próxima', async () => {
-  const { banco, comandos, importar, repo } = await montar();
+  const { banco, comandos, importar, repo } = await montar({ config: { salidasSinReglaAEsenciales: false } });
   const m1 = pixAmigo({ importeCents: u(30) });
   await importar(m1);
   assert.equal((await banco.pendientes()).length, 1);
@@ -149,7 +149,7 @@ test('Pix a una persona sin regla: pendiente; respondes y «recuerdas» para la 
 });
 
 test('«recordar» reaplica la regla nueva a los pendientes que ya esperaban', async () => {
-  const { banco, importar } = await montar();
+  const { banco, importar } = await montar({ config: { salidasSinReglaAEsenciales: false } });
   const a = pixAmigo({ importeCents: u(10) });
   const b = pixAmigo({ importeCents: u(12) });
   await importar(a, b);
@@ -352,7 +352,7 @@ test('SESI va solo a Esenciales como comida diaria', async () => {
 });
 
 test('Pix a una persona sin nombre en Pluggy: se pregunta y la nota lleva el nombre de la descripción', async () => {
-  const { banco, importar } = await montar();
+  const { banco, importar } = await montar({ config: { salidasSinReglaAEsenciales: false } });
   const p = mov({ descripcion: 'Transferência enviada pelo Pix|Daimy Pom', contraparte: { nombre: null, documento: '***.123.456-**', tipoDocumento: 'CPF', banco: ISPB_OTRO } });
   await importar(p);
   const [pend] = await banco.pendientes();
@@ -361,13 +361,13 @@ test('Pix a una persona sin nombre en Pluggy: se pregunta y la nota lleva el nom
   assert.equal(quienEs(pend.mov), 'Daimy Pom');
 });
 
-test('la reconstrucción automática v4 se ejecuta una sola vez', async () => {
+test('la reconstrucción automática v5 se ejecuta una sola vez', async () => {
   const { banco, repo, comandos, importar } = await montar();
   await comandos.configurarCiclo({ activo: true });
   await importar(supermercado());
   await repo.guardarEstadoBanco({ reconstruidoPeriodo: (await comandos.periodoActual()).id, reconstruidoConDatos: true });
   assert.ok(await banco.asegurarMesDesdeBanco()); // versión 1 guardada → rehace
-  assert.equal((await repo.estadoBanco()).reconstruccionVersion, 4);
+  assert.equal((await repo.estadoBanco()).reconstruccionVersion, 5);
   assert.equal(await banco.asegurarMesDesdeBanco(), null);
 });
 
@@ -637,4 +637,30 @@ test('Pix recibido que ya apuntaste como ingreso a mano: pregunta', async () => 
   await comandos.registrarIngreso({ importeCents: u(100), ts: Date.parse('2026-12-05T10:00:00Z') });
   await importar(pixRecibido({ importeCents: u(100), localDate: '2026-12-05' }));
   assert.equal((await banco.pendientes())[0].motivo, 'POSIBLE_MANUAL');
+});
+
+test('D21: una salida sin regla entra sola en Esenciales («Otros»), sin preguntar', async () => {
+  const { banco, comandos, importar } = await montar();
+  await importar(pixAmigo({ importeCents: u(30) }));
+  assert.equal((await banco.pendientes()).length, 0);
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(30));
+});
+
+test('D21: Esenciales «libres» queda exactamente en el saldo real de la cuenta, y el ajuste se rehace sin acumularse', async () => {
+  const { banco, comandos, repo, importar } = await montar();
+  await importar(supermercado());
+  await repo.guardarEstadoBanco({ saldos: { cuentaCents: 8528, caixinhasCents: 173200, tarjetaCents: 0 } });
+  await banco.ajustarAlBanco();
+  let p = await comandos.periodoActual();
+  assert.equal(p.techos.ESENCIALES - p.totales.ESENCIALES, 8528);
+  // Otro gasto y otro saldo: vuelve a cuadrar, con un solo ajuste.
+  await importar(supermercado({ importeCents: u(10) }));
+  await repo.guardarEstadoBanco({ saldos: { cuentaCents: 7528 } });
+  await banco.ajustarAlBanco();
+  p = await comandos.periodoActual();
+  assert.equal(p.techos.ESENCIALES - p.totales.ESENCIALES, 7528);
+  const ajustes = (await repo.asignaciones(p.id)).filter((a) => a.motivo === 'ajuste-banco');
+  assert.equal(ajustes.length, 1);
+  // Los demás techos no se tocan.
+  assert.equal(p.techos.INVERSION, u(500));
 });
