@@ -57,8 +57,8 @@ export function crearFetchPluggy(op = {}) {
     ...(op.item ?? {}),
   };
   const cuentas = [
-    { id: 'acc-corriente', type: 'BANK', subtype: 'CHECKING_ACCOUNT' },
-    { id: 'acc-tarjeta', type: 'CREDIT', subtype: 'CREDIT_CARD' },
+    { id: 'acc-corriente', type: 'BANK', subtype: 'CHECKING_ACCOUNT', balance: 162.28, updatedAt: '2026-12-09T17:35:45.000Z' },
+    { id: 'acc-tarjeta', type: 'CREDIT', subtype: 'CREDIT_CARD', balance: 0, updatedAt: '2026-12-09T17:35:45.000Z' },
   ];
   const datos = { 'acc-corriente': op.corriente ?? transaccionesCorriente, 'acc-tarjeta': op.tarjeta ?? transaccionesTarjeta };
 
@@ -77,6 +77,7 @@ export function crearFetchPluggy(op = {}) {
     if (init.headers?.['X-API-KEY'] !== 'clave-api-ficticia') return resp(401, { code: 401 });
     if (ruta === 'GET /items/item-ficticio') return resp(200, item);
     if (ruta === 'GET /accounts') return resp(200, { results: cuentas });
+    if (ruta === 'GET /investments') return resp(200, { results: [{ id: 'cdb-1', balance: 1000.5 }, { id: 'cdb-2', balance: 648.57 }, { id: 'cdb-3', balance: 0 }] });
     if (ruta === 'GET /transactions') return resp(410, { code: 410, codeDescription: 'ENDPOINT_DEPRECATED' });
     if (ruta === 'GET /v2/transactions') {
       if (u.searchParams.has('pageSize')) return resp(400, { codeDescription: 'INVALID_PARAMETERS' });

@@ -665,6 +665,7 @@ export function crearBanco(repo, comandos, reloj) {
       deudaCents: totalPendiente(e.deudas),
       importarDesde: e.importarDesde ?? null,
       avisos: e.avisos ?? null,
+      saldos: e.saldos ?? null,
       copiaReconstruccion: await hayCopiaReconstruccion(),
     };
   }

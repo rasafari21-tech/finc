@@ -132,6 +132,7 @@ export async function atender(peticion, env) {
       errorCodigo: c.errorCodigo ?? null,
       ultimaImportacion: c.ultimaImportacion ?? null,
       ultimoAviso: c.ultimoAviso ?? null,
+      saldos: c.saldos ?? null, // cifrado para el dispositivo
       movimientos: await almacen.contar(),
       cursorMaximo: await almacen.seqActual(),
     });

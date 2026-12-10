@@ -26,7 +26,7 @@ import { destinosDe, destinoAutomatico } from '../dominio/destinos.js';
 import { previoDeSeleccion, limpiarSeleccion } from '../dominio/informales.js';
 
 import {
-  cabecera, panelTechos, teclado, fichasBucket, fichasIngreso,
+  cabecera, panelTechos, saldoReal, teclado, fichasBucket, fichasIngreso,
   visor, avisoDiagnostico, avisoSobrante, avisosBanco, TEXTO_ERROR, esc,
 } from '../ui/componentes.js';
 import {
@@ -275,6 +275,7 @@ function render(s) {
       ${avisoDiagnostico(s.diagnostico)}
       ${avisoSobrante(s)}
       ${panelTechos(s.periodo, s.fecha)}
+      ${saldoReal(s.banco?.saldos)}
     </div>
 
     <div class="zona-captura">
@@ -1378,7 +1379,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-export const VERSION_APP = 'v30';
+export const VERSION_APP = 'v31';
 
 let registroSW = null;
 let recargaPendiente = false;

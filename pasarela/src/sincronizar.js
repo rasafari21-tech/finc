@@ -78,6 +78,7 @@ export async function ejecutarCiclo({ almacen, proveedor, cifrar, importarClave,
   }
 
   if (!forzar && estado.ultimoRefresco && estado.ultimoRefresco === conexion.ultimoRefrescoImportado) {
+    if (!conexion.saldos) await guardarSaldos({ almacen, proveedor, cifrar, importarClave, dispositivo, ahora });
     return { resultado: 'SIN_CAMBIOS' };
   }
 
@@ -177,10 +178,27 @@ export async function ejecutarCiclo({ almacen, proveedor, cifrar, importarClave,
     errorDetalle: null,
     ultimaImportacion: { ts: ahora, nuevos, porDecidir: clasificador ? porDecidir : null, avisado: false },
   });
+  await guardarSaldos({ almacen, proveedor, cifrar, importarClave, dispositivo, ahora });
   await almacen.anotar('IMPORTACION', descargaSospechosa ? 'DESCARGA_SOSPECHOSA' : 'OK', cambios.length, ahora);
   if (invalidos) await almacen.anotar('INVALIDOS', 'CONTRATO', invalidos, ahora);
 
   return { resultado: 'IMPORTADO', nuevos, actualizados, eliminados, invalidos, descargaSospechosa, seq, porDecidir: clasificador ? porDecidir : null };
+}
+
+/**
+ * Saldos reales (cuenta, tarjeta, Caixinhas), cifrados para el iPhone como
+ * los movimientos: la pasarela no guarda cifras en claro. Si falla, no
+ * estropea la importación.
+ */
+async function guardarSaldos({ almacen, proveedor, cifrar, importarClave, dispositivo, ahora }) {
+  if (typeof proveedor.saldos !== 'function') return;
+  try {
+    const saldos = await proveedor.saldos();
+    const clave = await importarClave(dispositivo.clavePublica);
+    await almacen.guardarConexion({ saldos: { cuerpo: await cifrar(JSON.stringify(saldos), clave, 'saldos'), ts: ahora } });
+  } catch {
+    await almacen.anotar('SALDOS', 'FALLO', null, ahora);
+  }
 }
 
 async function fallo(almacen, e, ahora) {

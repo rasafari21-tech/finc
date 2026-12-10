@@ -555,7 +555,7 @@ const { POR_ID: CATEGORIAS } = __req('src/dominio/categorias.js');
 const { destinosDe, destinoAutomatico } = __req('src/dominio/destinos.js');
 const { previoDeSeleccion, limpiarSeleccion } = __req('src/dominio/informales.js');
 
-const { cabecera, panelTechos, teclado, fichasBucket, fichasIngreso,
+const { cabecera, panelTechos, saldoReal, teclado, fichasBucket, fichasIngreso,
   visor, avisoDiagnostico, avisoSobrante, avisosBanco, TEXTO_ERROR, esc, } = __req('src/ui/componentes.js');
 const { hojaRechazo, hojaDetalleTecho, hojaInforme, hojaDiagnostico, hojaCategorias,
   hojaAjustes, hojaFondos, hojaAlta, hojaDestinos, hojaSobrante,
@@ -801,6 +801,7 @@ function render(s) {
       ${avisoDiagnostico(s.diagnostico)}
       ${avisoSobrante(s)}
       ${panelTechos(s.periodo, s.fecha)}
+      ${saldoReal(s.banco?.saldos)}
     </div>
 
     <div class="zona-captura">
@@ -1904,7 +1905,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-const VERSION_APP = 'v30';
+const VERSION_APP = 'v31';
 
 let registroSW = null;
 let recargaPendiente = false;
@@ -5064,6 +5065,7 @@ function crearBanco(repo, comandos, reloj) {
       deudaCents: totalPendiente(e.deudas),
       importarDesde: e.importarDesde ?? null,
       avisos: e.avisos ?? null,
+      saldos: e.saldos ?? null,
       copiaReconstruccion: await hayCopiaReconstruccion(),
     };
   }
@@ -5388,8 +5390,18 @@ function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalThis.fet
     /** Estado de la conexión con Nubank según la pasarela. */
     async estado() {
       const r = await pedir('/estado');
-      await repo.guardarEstadoBanco({ conexion: r });
-      return r;
+      const { saldos, ...conexion } = r;
+      await repo.guardarEstadoBanco({ conexion });
+      if (saldos?.cuerpo) {
+        try {
+          const { privada } = await repo.dispositivoBanco();
+          const s = JSON.parse(await descifrar(saldos.cuerpo, privada, 'saldos'));
+          await repo.guardarEstadoBanco({ saldos: { ...s, ts: saldos.ts } });
+        } catch {
+          // un sobre que no es nuestro no rompe la sincronización
+        }
+      }
+      return conexion;
     },
 
     /**
@@ -6461,6 +6473,25 @@ function barraTecho(periodo, bucket, fechaHoy) {
     </button>`;
 }
 
+/**
+ * Dinero real en Nubank, debajo de los techos: los techos son presupuesto;
+ * esto es lo que hay de verdad (según el último refresco de Meu Pluggy).
+ */
+function saldoReal(saldos) {
+  if (!saldos || typeof saldos.cuentaCents !== 'number') return '';
+  const cuando = saldos.fecha ? new Date(Date.parse(saldos.fecha)).toLocaleString('es', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+  const partes = [
+    `<b>${formatear(saldos.cuentaCents)}</b> en la cuenta`,
+    typeof saldos.caixinhasCents === 'number' ? `<b>${formatear(saldos.caixinhasCents)}</b> en Caixinhas` : '',
+    saldos.tarjetaCents > 0 ? `<b>${formatear(saldos.tarjetaCents)}</b> de tarjeta` : '',
+  ].filter(Boolean);
+  return `
+    <div class="saldo-real" style="display:flex;flex-wrap:wrap;gap:4px 10px;justify-content:space-between;font-size:13px;color:var(--tinta-2);padding:4px 4px 10px">
+      <span>En Nubank: ${partes.join(' · ')}</span>
+      ${cuando ? `<span style="color:var(--tinta-3)">al ${esc(cuando)}</span>` : ''}
+    </div>`;
+}
+
 function panelTechos(periodo, fechaHoy) {
   const sinTechos = ORDEN.every((b) => (periodo.techos[b] ?? 0) === 0);
   return `
@@ -6686,6 +6717,7 @@ const TEXTO_ERROR = {
   __e.ORDEN = ORDEN;
   __e.esc = esc;
   __e.barraTecho = barraTecho;
+  __e.saldoReal = saldoReal;
   __e.panelTechos = panelTechos;
   __e.teclado = teclado;
   __e.fichasBucket = fichasBucket;

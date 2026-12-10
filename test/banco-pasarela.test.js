@@ -189,3 +189,17 @@ test('la dirección de la pasarela se limpia al pegarla', async () => {
   assert.equal(normalizarUrl(''), null);
   assert.equal(normalizarUrl('http://localhost:8787'), 'http://localhost:8787');
 });
+
+test('saldo real: la pasarela lo guarda cifrado y el iPhone lo lee (cuenta y Caixinhas)', async () => {
+  const { pasarela, cron, repo, banco, env } = await montar();
+  await pasarela.emparejar(URL_PASARELA, CODIGO);
+  await cron();
+  const c = await crearAlmacen(env.DB).conexion();
+  assert.ok(c.saldos.cuerpo.startsWith('v1.'));
+  assert.ok(!JSON.stringify(c).includes('16228'), 'la pasarela no guarda cifras en claro');
+  await pasarela.sincronizar();
+  const s = (await banco.resumen()).saldos;
+  assert.equal(s.cuentaCents, 16228);
+  assert.equal(s.caixinhasCents, 164907);
+  assert.equal(s.tarjetaCents, 0);
+});

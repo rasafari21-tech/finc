@@ -49,6 +49,25 @@ export function barraTecho(periodo, bucket, fechaHoy) {
     </button>`;
 }
 
+/**
+ * Dinero real en Nubank, debajo de los techos: los techos son presupuesto;
+ * esto es lo que hay de verdad (según el último refresco de Meu Pluggy).
+ */
+export function saldoReal(saldos) {
+  if (!saldos || typeof saldos.cuentaCents !== 'number') return '';
+  const cuando = saldos.fecha ? new Date(Date.parse(saldos.fecha)).toLocaleString('es', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+  const partes = [
+    `<b>${formatear(saldos.cuentaCents)}</b> en la cuenta`,
+    typeof saldos.caixinhasCents === 'number' ? `<b>${formatear(saldos.caixinhasCents)}</b> en Caixinhas` : '',
+    saldos.tarjetaCents > 0 ? `<b>${formatear(saldos.tarjetaCents)}</b> de tarjeta` : '',
+  ].filter(Boolean);
+  return `
+    <div class="saldo-real" style="display:flex;flex-wrap:wrap;gap:4px 10px;justify-content:space-between;font-size:13px;color:var(--tinta-2);padding:4px 4px 10px">
+      <span>En Nubank: ${partes.join(' · ')}</span>
+      ${cuando ? `<span style="color:var(--tinta-3)">al ${esc(cuando)}</span>` : ''}
+    </div>`;
+}
+
 export function panelTechos(periodo, fechaHoy) {
   const sinTechos = ORDEN.every((b) => (periodo.techos[b] ?? 0) === 0);
   return `
