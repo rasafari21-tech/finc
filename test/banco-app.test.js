@@ -188,9 +188,14 @@ test('descartar un pendiente: no entra al libro y no vuelve', async () => {
 // Caixinha (D4, D11)
 // =========================================================================
 
-test('rescate abre recordatorio; el aporte siguiente lo salda sin gastar techo', async () => {
+test('rescate: FINC pregunta; «lo repondré» abre recordatorio y el aporte siguiente lo salda sin gastar techo', async () => {
   const { banco, comandos, importar } = await montar();
-  await importar(rescate(100, { localDate: '2026-12-03' }));
+  const r = rescate(100, { localDate: '2026-12-03' });
+  await importar(r);
+  const [p] = await banco.pendientes();
+  assert.equal(p.motivo, 'DECLARAR_RESCATE');
+  assert.deepEqual(p.opciones.map((o) => o.bucket), ['ESENCIALES', 'INVERSION', 'RESERVA', 'RECOMPENSAS']);
+  assert.equal((await banco.resolver(r.idExterno, { accion: 'rescate', reponer: true })).ok, true);
   let res = await banco.resumen();
   assert.equal(res.deudaCents, u(100));
   assert.match(res.reposicion.texto, /R\$100/);
@@ -263,14 +268,77 @@ test('aporte que no cabe en ninguna Caixinha: FINC pregunta', async () => {
 });
 
 test('aporte que repone en parte: solo el resto va a una Caixinha', async () => {
-  const { comandos, repo, importar } = await montar();
-  await importar(rescate(30, { localDate: '2026-12-02' }));
+  const { banco, comandos, repo, importar } = await montar();
+  const r = rescate(30, { localDate: '2026-12-02' });
+  await importar(r);
+  await banco.resolver(r.idExterno, { accion: 'rescate', reponer: true });
   const a = aporte(100, { localDate: '2026-12-04' });
   await importar(a);
   const reg = await repo.bancoRegistro(a.idExterno);
   assert.equal(reg.reposicionCents, u(30));
   assert.equal(reg.restoCents, u(70));
   assert.equal((await comandos.periodoActual()).totales.RESERVA, u(70));
+});
+
+test('rescate «lo uso para Reserva»: suma ese dinero al techo de Reserva sin abrir deuda', async () => {
+  const { banco, comandos, repo, importar } = await montar();
+  const r = rescate(70, { localDate: '2026-12-02' });
+  await importar(r);
+  const antes = await comandos.periodoActual();
+  const hecho = await banco.resolver(r.idExterno, { accion: 'rescate', uso: 'RESERVA' });
+  assert.equal(hecho.ok, true);
+  const despues = await comandos.periodoActual();
+  assert.equal(despues.techos.RESERVA - antes.techos.RESERVA, u(70));
+  assert.equal(despues.techos.ESENCIALES, antes.techos.ESENCIALES);
+  assert.equal((await banco.resumen()).deudaCents, 0);
+  assert.equal((await repo.bancoRegistro(r.idExterno)).estado, 'contabilizado');
+});
+
+test('D18: los rescates del mes en que se activa no cuentan; los del mes siguiente se declaran', async () => {
+  const { banco, comandos, repo, importar } = await montar();
+  await banco.asegurarConfiguracion({ emparejado: true });
+  const e = await repo.estadoBanco();
+  assert.equal(e.rescatesDesdePeriodo, '2027-01');
+  const r = rescate(50, { localDate: '2026-12-04' });
+  await importar(r);
+  assert.equal((await repo.bancoRegistro(r.idExterno)).motivo, 'NO_CUENTA_ESTE_MES');
+  assert.equal((await banco.pendientes()).length, 0);
+  assert.equal((await banco.resumen()).deudaCents, 0);
+  // Un mes después (otro periodo abierto), cuenta y se pregunta.
+  await repo.guardarEstadoBanco({ rescatesDesdePeriodo: (await comandos.periodoActual()).id });
+  const r2 = rescate(20, { localDate: '2026-12-08' });
+  await importar(r2);
+  assert.equal((await repo.bancoRegistro(r2.idExterno)).motivo, 'DECLARAR_RESCATE');
+});
+
+test('SESI va solo a Esenciales como comida diaria', async () => {
+  const { comandos, repo, importar } = await montar();
+  const s = mov({ descripcion: 'Compra no débito|SESI DR SC', metodo: 'tarjeta', operacion: 'CARTAO', importeCents: 1100 });
+  await importar(s);
+  const reg = await repo.bancoRegistro(s.idExterno);
+  assert.equal(reg.estado, 'contabilizado');
+  assert.equal(reg.clasificacion.categoryId, 'alimentacion');
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, 1100);
+});
+
+test('Pix a una persona sin nombre en Pluggy: se pregunta y la nota lleva el nombre de la descripción', async () => {
+  const { banco, importar } = await montar();
+  const p = mov({ descripcion: 'Transferência enviada pelo Pix|Daimy Pom', contraparte: { nombre: null, documento: '***.123.456-**', tipoDocumento: 'CPF', banco: ISPB_OTRO } });
+  await importar(p);
+  const [pend] = await banco.pendientes();
+  assert.equal(pend.motivo, 'SIN_REGLA');
+  const { quienEs } = await import('../src/dominio/banco/clasificar.js');
+  assert.equal(quienEs(pend.mov), 'Daimy Pom');
+});
+
+test('la reconstrucción automática v2 se ejecuta una sola vez', async () => {
+  const { banco, repo, comandos, importar } = await montar();
+  await comandos.configurarCiclo({ activo: true });
+  await importar(supermercado());
+  await repo.guardarEstadoBanco({ reconstruidoPeriodo: (await comandos.periodoActual()).id, reconstruidoConDatos: true });
+  assert.ok(await banco.asegurarMesDesdeBanco()); // versión 1 guardada → rehace
+  assert.equal((await repo.estadoBanco()).reconstruccionVersion, 2);
+  assert.equal(await banco.asegurarMesDesdeBanco(), null);
 });
 
 // =========================================================================
@@ -381,14 +449,23 @@ test('el banco elimina un movimiento del mes abierto: se anula en el libro', asy
   assert.equal((await comandos.periodoActual()).totales.ESENCIALES, 0);
 });
 
-test('el banco reemite el mismo movimiento con otro id: pendiente como posible duplicado', async () => {
+test('el banco reemite con otro id un movimiento que estaba pendiente: posible duplicado', async () => {
   const { banco, comandos, importar } = await montar();
-  const m = supermercado({ huella: 'x'.repeat(64) });
+  const m = supermercado({ huella: 'x'.repeat(64), estado: 'pendiente' });
   await importar(m);
-  await importar({ ...m, idExterno: 'pluggy:reemitido' });
+  await importar({ ...m, idExterno: 'pluggy:reemitido', estado: 'confirmado' });
   const [p] = await banco.pendientes();
   assert.equal(p.motivo, 'POSIBLE_DUPLICADO');
   assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(50));
+});
+
+test('dos compras iguales confirmadas el mismo día (ids distintos): cuentan las dos', async () => {
+  const { banco, comandos, importar } = await montar();
+  const m = supermercado({ huella: 'y'.repeat(64) });
+  await importar(m);
+  await importar({ ...m, idExterno: 'pluggy:segundo-cafe' });
+  assert.equal((await banco.pendientes()).length, 0);
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(100));
 });
 
 // =========================================================================

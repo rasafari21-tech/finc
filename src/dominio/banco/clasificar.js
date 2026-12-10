@@ -6,7 +6,7 @@
  * solo las reglas de reglas-banco.js, que puedes leer y cambiar.
  */
 
-import { evaluar, explicar } from '../predicados.js';
+import { evaluar, explicar, nombreEnDescripcion } from '../predicados.js';
 import { categoriaDe } from '../destinos.js';
 import { normalizarConfiguracion } from './propios.js';
 import { componerReglasBanco } from './reglas-banco.js';
@@ -72,4 +72,15 @@ export function crearClasificador(configuracion, opciones = {}) {
 /** Atajo para un solo movimiento. */
 export function clasificar(mov, configuracion, opciones) {
   return crearClasificador(configuracion, opciones).clasificar(mov);
+}
+
+/**
+ * Quién está al otro lado, para enseñarlo. Pluggy a veces no da el nombre de
+ * la contraparte de un Pix, pero Nubank lo pone en la descripción tras «|»
+ * («Transferência enviada pelo Pix|Daimy Pom»).
+ */
+export function quienEs(mov) {
+  const directo = mov?.comercio?.nombre || mov?.contraparte?.nombre;
+  if (directo) return String(directo).trim();
+  return nombreEnDescripcion(mov?.descripcion);
 }

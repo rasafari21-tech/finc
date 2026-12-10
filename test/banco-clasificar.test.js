@@ -354,3 +354,13 @@ test('los operadores bancarios no disparan sobre un movimiento manual de FINC', 
     assert.equal(evaluar(nodo, manual, {}), false, nodo.op);
   }
 });
+
+test('cuenta propia sin nombre en Pluggy: el titular de la descripción basta (y tolera Gonzales/Gonzalez)', async () => {
+  const { crearClasificador } = await import('../src/dominio/banco/clasificar.js');
+  const cl = crearClasificador({ propios: { cuentas: [{ banco: '00416968', titular: 'Ana Maria Ficticia Gonzales' }] } });
+  const base = { idExterno: 'pluggy:x', sentido: 'debito', importeCents: 2100, localDate: '2026-12-01', metodo: 'pix', operacion: 'PIX', tipoCuenta: 'corriente' };
+  const propia = cl.clasificar({ ...base, descripcion: 'Transferência enviada pelo Pix|Ana Maria Ficticia Gonzalez', contraparte: { nombre: null, documento: '***', tipoDocumento: 'CPF', banco: '00416968' } });
+  assert.equal(propia.accion, 'interno');
+  const otroBanco = cl.clasificar({ ...base, descripcion: 'Transferência enviada pelo Pix|Ana Maria Ficticia Gonzalez', contraparte: { nombre: null, documento: '***', tipoDocumento: 'CPF', banco: '18236120' } });
+  assert.notEqual(otroBanco.accion, 'interno');
+});

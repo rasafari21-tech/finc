@@ -165,7 +165,11 @@ export const OPERADORES = {
    * [{ banco, agencia?, cuenta? , titular? }]. Banco obligatorio, y además
    * número de cuenta o nombre del titular.
    */
-  cuentaContraparteEn: (args, mov) => args.some((c) => mismaCuenta(c, mov.contraparte)),
+  cuentaContraparteEn: (args, mov) => {
+    // Pluggy a veces no da el nombre del titular; Nubank lo pone en la descripción.
+    const otra = mov.contraparte ? { ...mov.contraparte, nombre: mov.contraparte.nombre || nombreEnDescripcion(mov.descripcion) } : null;
+    return args.some((c) => mismaCuenta(c, otra));
+  },
 
   /** El banco (ISPB) de la otra parte está en la lista. */
   bancoContraparteEn: (args, mov) => {
@@ -222,8 +226,27 @@ function mismaCuenta(a, b) {
     const [aa, ab] = [soloDigitos(a.agencia).replace(/^0+/, ''), soloDigitos(b.agencia).replace(/^0+/, '')];
     if (aa && ab && aa !== ab) return false;
   }
-  if (ta && ta !== normalizarTexto(b.nombre)) return false;
+  if (ta && !mismoTitular(ta, normalizarTexto(b.nombre))) return false;
   return true;
+}
+
+/**
+ * Mismo titular (ya normalizados). El banco abrevia o recorta nombres y una
+ * letra final puede variar (Gonzales/Gonzalez): basta con que coincidan las
+ * tres primeras palabras, o que uno sea el principio del otro. Solo se usa
+ * dentro del mismo banco (ISPB), que ya filtra casi todo.
+ */
+function mismoTitular(a, b) {
+  if (!a || !b) return false;
+  if (a === b || a.startsWith(b) || b.startsWith(a)) return true;
+  const [pa, pb] = [a.split(/\s+/), b.split(/\s+/)];
+  return pa.length >= 3 && pb.length >= 3 && pa.slice(0, 3).join(' ') === pb.slice(0, 3).join(' ');
+}
+
+/** «Transferência enviada pelo Pix|Daimy Pom» → «Daimy Pom». */
+export function nombreEnDescripcion(descripcion) {
+  const partes = String(descripcion ?? '').split('|');
+  return partes.length > 1 ? partes.slice(1).join(' ').trim() : '';
 }
 
 /**

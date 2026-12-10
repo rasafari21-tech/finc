@@ -9,6 +9,7 @@ import { esc, formatear, ETIQUETAS, ORDEN, filaMovimiento } from './componentes.
 import { margen, proyeccion, nombrePeriodo, diasEnPeriodo, diaDeFecha } from '../dominio/periodo.js';
 import { RAZONES_RESERVA, POR_ID as CATEGORIAS, deBucket, deIngreso } from '../dominio/categorias.js';
 import { destinosDe } from '../dominio/destinos.js';
+import { quienEs } from '../dominio/banco/clasificar.js';
 import { DESTINOS_SOBRANTE, ordenarHistorial } from '../dominio/sobrante.js';
 import { REGLAS_NUCLEO } from '../dominio/reglas.js';
 import { etiquetaDestino } from '../dominio/carry.js';
@@ -910,6 +911,7 @@ const MOTIVOS = {
   DUPLICADO_DE_MANUAL: 'Ya entró desde el banco, pero se parece a algo que apuntaste a mano.',
   POSIBLE_DUPLICADO: 'Se parece mucho a otro que ya está en FINC.',
   ELEGIR_CAIXINHA: 'Nubank no dice a qué Caixinha fue.',
+  DECLARAR_RESCATE: 'Sacaste dinero de una Caixinha.',
   VARIOS_CANDIDATOS: 'Hay varios aportes apuntados que encajan.',
   PAGO_TARJETA_OTRO_BANCO: 'Es el pago de una tarjeta de otro banco: sus compras no se importan.',
   NOMINA_IMPORTE_DISTINTO: 'Viene de tu nómina, pero no coincide con tu ingreso mensual normal.',
@@ -939,7 +941,7 @@ function fechaHora(ts) {
 /** Con qué se «recuerda» un movimiento: CNPJ del comercio, persona o descripción. */
 export function recordarPor(mov) {
   if (mov.comercio?.cnpj || mov.contraparte?.tipoDocumento === 'CNPJ') return { por: 'comercio', texto: mov.comercio?.nombre ?? mov.contraparte?.nombre ?? 'este comercio' };
-  if (mov.contraparte?.documento) return { por: 'contraparte', texto: mov.contraparte?.nombre ?? 'esta persona' };
+  if (mov.contraparte?.documento) return { por: 'contraparte', texto: quienEs(mov) || 'esta persona' };
   return { por: 'descripcion', texto: `«${mov.descripcion}»` };
 }
 
@@ -958,7 +960,7 @@ export function recordarPor(mov) {
 export function hojaPendiente({ reg, paso, bucket, destino, recordar, veredicto, quedan, ajustes }) {
   const mov = reg.mov;
   const entra = mov.sentido === 'credito';
-  const quien = mov.comercio?.nombre || mov.contraparte?.nombre || '';
+  const quien = quienEs(mov);
   const v = veredicto ?? reg.veredicto;
   const motivo = v?.mensaje ?? MOTIVOS[reg.motivo] ?? 'Necesita tu decisión.';
   const rec = recordarPor(mov);
@@ -1004,6 +1006,14 @@ export function hojaPendiente({ reg, paso, bucket, destino, recordar, veredicto,
         <button class="btn principal" data-accion="banco-decidir" data-tipo="mantener">Mantener lo mío</button>
         <button class="btn" data-accion="banco-decidir" data-tipo="usar-banco">Usar lo del banco</button>
       </div>`;
+  } else if (reg.motivo === 'DECLARAR_RESCATE') {
+    cuerpo = `
+      <p>¿Qué harás con este dinero?</p>
+      <div class="botones" style="margin-top:4px">
+        <button class="btn principal" data-accion="banco-rescate" data-reponer="1">Lo repondré después</button>
+        ${(reg.opciones ?? []).map((o) => `<button class="btn" data-accion="banco-rescate" data-uso="${esc(o.bucket)}">Lo uso para ${esc(ETIQUETAS[o.bucket] ?? o.bucket)}</button>`).join('')}
+      </div>
+      <p style="font-size:12.5px">Si lo repones, lo próximo que guardes en la Caixinha lo irá reponiendo primero. Si lo usas, ese dinero se suma al techo que elijas y lo que pagues con él se cuenta ahí.</p>`;
   } else if (reg.motivo === 'ELEGIR_CAIXINHA' || reg.motivo === 'VARIOS_CANDIDATOS') {
     cuerpo = `
       <p>¿A qué Caixinha fue?</p>

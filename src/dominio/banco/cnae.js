@@ -115,6 +115,8 @@ export const TABLA_TEXTO = [
     palabras: ['supermercado', 'mercado', 'atacadao', 'atacarejo', 'hortifruti', 'sacolao', 'quitanda', 'acougue', 'padaria', 'mercearia'],
     excluir: ['mercado livre', 'mercadolivre', 'mercado pago', 'mercadopago'],
   },
+  // SESI: comedor de la industria; para el propietario es su comida diaria (D18).
+  { categoryId: 'alimentacion', palabras: ['sesi '], excluir: [] },
   { categoryId: 'salud', palabras: ['farmacia', 'drogaria'], excluir: [] },
   { categoryId: 'transporte', palabras: ['auto posto', 'posto de combustivel', 'combustivel'], excluir: [] },
   { categoryId: 'restaurante', palabras: ['restaurante', 'lanchonete', 'pizzaria', 'churrascaria'], excluir: [] },

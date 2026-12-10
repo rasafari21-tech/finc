@@ -198,3 +198,16 @@ test('desde(): paginación por cursor sin saltos ni repeticiones', async () => {
   }
   assert.deepEqual(vistos, Array.from({ length: TOTAL }, (_, i) => i + 1));
 });
+
+test('aviso (D17/D18): los rescates cuentan como «por decidir» solo desde la fecha que fija la app', async () => {
+  const contar = async (rescatesDesde) => {
+    const { ciclo, almacen } = await montar();
+    await almacen.guardarConfigBanco({ rescatesDesde });
+    const { crearClasificador } = await import('../../src/dominio/banco/clasificar.js');
+    return (await ciclo({ clasificadorDe: (c) => crearClasificador(c) })).porDecidir;
+  };
+  const sin = await contar(null);
+  const con = await contar('0000-01-01');
+  assert.equal(con - sin, 1); // el único rescate de los datos ficticios
+  assert.equal(await contar('2027-01-01'), sin);
+});
