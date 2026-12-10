@@ -1899,7 +1899,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-const VERSION_APP = 'v28';
+const VERSION_APP = 'v29';
 
 let registroSW = null;
 let recargaPendiente = false;
@@ -4407,11 +4407,11 @@ __m['src/app/banco.js'] = function (__e, __req) {
  */
 
 const { crearClasificador } = __req('src/dominio/banco/clasificar.js');
-const { registrarRescate, resolverAporte, recordatorio, totalPendiente } = __req('src/dominio/banco/reposiciones.js');
+const { registrarRescate, resolverAporte, elegirCaixinha, recordatorio, totalPendiente } = __req('src/dominio/banco/reposiciones.js');
 const { normalizarConfiguracion, configuracionPorDefecto, ISPB_CAIXA } = __req('src/dominio/banco/propios.js');
 const { normalizarTexto, soloDigitos } = __req('src/dominio/predicados.js');
 const { periodoDeFecha, anteriorPeriodo, diaDeFecha } = __req('src/dominio/periodo.js');
-const { DIA_ADELANTO_POR_DEFECTO } = __req('src/dominio/ciclo.js');
+const { DIA_ADELANTO_POR_DEFECTO, ORDEN_LLENADO_POR_DEFECTO, metasDe } = __req('src/dominio/ciclo.js');
 const { formatear } = __req('src/dominio/dinero.js');
 const { destinosDe } = __req('src/dominio/destinos.js');
 const { POR_ID: CATEGORIAS } = __req('src/dominio/categorias.js');
@@ -4653,6 +4653,42 @@ function crearBanco(repo, comandos, reloj) {
     return anotar(reg, 'pendiente', 'INGRESO_RECHAZADO', { clasificacion: c });
   }
 
+  /**
+   * Nubank no dice a qué Caixinha fue un aporte: se deduce de tus metas del
+   * mes (dominio/banco/reposiciones.elegirCaixinha). Si sale una sola, se
+   * apunta como gasto de ese techo con su destino; si no, se pregunta.
+   */
+  async function aporteAutomatico(reg, restoCents, destinos) {
+    const mov = reg.mov;
+    const ajustes = (await repo.ajustes()) ?? {};
+    const periodo = await comandos.periodoActual();
+    const base = ajustes.ciclo?.metaCents || ajustes.ingresoNormal?.montoCents || 0;
+    const metas = base ? metasDe(base, periodo.pesos ?? ajustes.pesos ?? {}) : {};
+    const enviado = {};
+    for (const m of await repo.movimientos({ periodId: periodo.id })) {
+      if (m.tipo === 'gasto' && destinos.some((d) => d.bucket === m.bucket && d.destinoId === m.destinoId)) enviado[m.bucket] = (enviado[m.bucket] ?? 0) + m.importeCents;
+    }
+    const margenes = {};
+    for (const b of Object.keys(periodo.techos ?? {})) margenes[b] = (periodo.techos[b] ?? 0) - (periodo.totales?.[b] ?? 0);
+    const eleccion = elegirCaixinha({ importeCents: restoCents, destinos, metas, enviado, margenes, orden: ajustes.ciclo?.orden ?? ORDEN_LLENADO_POR_DEFECTO });
+    if (!eleccion) return null;
+
+    const donde = await ubicacion(mov);
+    const r = await comandos.registrarGasto({
+      importeCents: restoCents,
+      bucket: eleccion.bucket,
+      destinoId: eleccion.destinoId,
+      ts: donde.ts,
+      localDate: donde.localDate,
+      periodId: donde.periodId,
+      nota: ['Aporte a Caixinha', donde.nota].filter(Boolean).join(' · '),
+      origen: 'nubank',
+      externalRef: reg.idExterno,
+      fechaReal: donde.fechaReal,
+    });
+    return r.ok ? { ...eleccion, movementId: r.movimiento.id } : null;
+  }
+
   async function procesarUno(reg, cl, desde) {
     const mov = reg.mov;
 
@@ -4682,6 +4718,10 @@ function crearBanco(repo, comandos, reloj) {
         const extra = { clasificacion: c, reposicionCents: r.reposicionCents, restoCents: r.restoCents };
         if (r.resultado.tipo === 'reposicion') return anotar(reg, 'reposicion', c.ruleId, extra);
         if (r.resultado.tipo === 'enlazar') return anotar(reg, 'conciliado', 'ENLAZADO_CON_MANUAL', { ...extra, movementId: r.resultado.movementId });
+        if (r.resultado.motivo === 'ELEGIR_CAIXINHA') {
+          const auto = await aporteAutomatico(reg, r.restoCents, e.config.caixinha.destinos);
+          if (auto) return anotar(reg, 'contabilizado', `CAIXINHA_${auto.regla}`, { ...extra, movementId: auto.movementId, caixinha: { bucket: auto.bucket, destinoId: auto.destinoId, regla: auto.regla } });
+        }
         return anotar(reg, 'pendiente', r.resultado.motivo, { ...extra, opciones: r.resultado.opciones, candidatos: r.resultado.candidatos });
       }
 
@@ -4734,7 +4774,13 @@ function crearBanco(repo, comandos, reloj) {
   async function procesar() {
     const cl = await clasificador();
     const desde = await importarDesde();
-    const nuevos = await repo.bancoPorEstado('nuevo');
+    // Aportes que esperaban «¿a qué Caixinha?» se reintentan: ahora FINC lo
+    // deduce solo. Lo que ya decidiste tú no se toca.
+    const sinCaixinha = (await repo.bancoPorEstado('pendiente')).filter((r) => r.motivo === 'ELEGIR_CAIXINHA' && r.decididoPor !== 'usuario');
+    sinCaixinha.sort((a, b) => (a.mov.localDate < b.mov.localDate ? -1 : a.mov.localDate > b.mov.localDate ? 1 : 0));
+    // Por fecha: la Caixinha de un aporte depende de lo que ya se llenó antes.
+    const porFecha = (a, b) => (a.mov.localDate < b.mov.localDate ? -1 : a.mov.localDate > b.mov.localDate ? 1 : (a.seq ?? 0) - (b.seq ?? 0));
+    const nuevos = [...sinCaixinha, ...(await repo.bancoPorEstado('nuevo')).sort(porFecha)];
     const resumen = {};
     for (const reg of nuevos) {
       const hecho = await procesarUno(reg, cl, desde);
@@ -9665,6 +9711,57 @@ function resolverAporte({ aporte, deudas, manuales = [], destinosCaixinha, toler
   };
 }
 
+/**
+ * ¿A qué Caixinha fue? Nubank no lo dice (Pluggy da cada aporte como un CDB
+ * suelto, sin nombre de Caixinha), así que se deduce de tus metas, siempre
+ * con las mismas reglas y en este orden:
+ *
+ *   1. COMPLETA_META   el importe es justo lo que le falta a una meta.
+ *   2. IMPORTE_DE_META el importe es justo una meta entera (135 = Reserva…).
+ *   3. FALTA_EN_META   la primera meta, en tu orden de llenado, que aún no
+ *                      está completa y en la que cabe entero.
+ *   4. CABE_EN_TECHO   el primer techo, en ese orden, con margen para él.
+ *
+ * Si ninguna regla da exactamente una Caixinha, devuelve null y FINC pregunta.
+ * Un techo con dos destinos en Caixinha es ambiguo: nunca se elige solo.
+ *
+ * @param {Object} p
+ * @param {number} p.importeCents          lo que queda del aporte tras reponer
+ * @param {Array<{bucket, destinoId}>} p.destinos  tus Caixinhas configuradas
+ * @param {Object} p.metas      meta del mes por techo (céntimos)
+ * @param {Object} p.enviado    ya aportado este mes a cada techo (céntimos)
+ * @param {Object} p.margenes   techo − gastado por techo (céntimos)
+ * @param {string[]} p.orden    orden de llenado
+ * @returns {{bucket, destinoId, regla: string} | null}
+ */
+function elegirCaixinha({ importeCents, destinos, metas = {}, enviado = {}, margenes = {}, orden = [] }) {
+  if (!(importeCents > 0)) return null;
+  const porTecho = new Map();
+  for (const d of destinos) porTecho.set(d.bucket, [...(porTecho.get(d.bucket) ?? []), d]);
+  const unicos = [...porTecho.values()].filter((l) => l.length === 1).map(([d]) => d);
+  const enOrden = [...unicos].sort((a, b) => idx(orden, a.bucket) - idx(orden, b.bucket));
+  const meta = (d) => metas[d.bucket] ?? 0;
+  const falta = (d) => Math.max(0, meta(d) - (enviado[d.bucket] ?? 0));
+  const cabe = (d) => (margenes[d.bucket] ?? 0) >= importeCents;
+  const solo = (lista, regla) => (lista.length === 1 ? { bucket: lista[0].bucket, destinoId: lista[0].destinoId, regla } : null);
+
+  return (
+    solo(unicos.filter((d) => falta(d) > 0 && falta(d) === importeCents), 'COMPLETA_META') ??
+    solo(unicos.filter((d) => meta(d) > 0 && meta(d) === importeCents), 'IMPORTE_DE_META') ??
+    primero(enOrden.filter((d) => falta(d) >= importeCents && cabe(d)), 'FALTA_EN_META') ??
+    primero(enOrden.filter(cabe), 'CABE_EN_TECHO')
+  );
+}
+
+function idx(orden, b) {
+  const i = orden.indexOf(b);
+  return i < 0 ? orden.length : i;
+}
+
+function primero(lista, regla) {
+  return lista.length ? { bucket: lista[0].bucket, destinoId: lista[0].destinoId, regla } : null;
+}
+
 /** Texto del recordatorio, o null si no hay nada que reponer. */
 function recordatorio(deudas, { formato = formatear } = {}) {
   const abiertasYa = abiertas(deudas);
@@ -9685,6 +9782,7 @@ function recordatorio(deudas, { formato = formatear } = {}) {
   __e.abiertas = abiertas;
   __e.saldarConAporte = saldarConAporte;
   __e.resolverAporte = resolverAporte;
+  __e.elegirCaixinha = elegirCaixinha;
   __e.recordatorio = recordatorio;
 };
 

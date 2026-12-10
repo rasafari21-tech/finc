@@ -13,11 +13,11 @@
  */
 
 import { crearClasificador } from '../dominio/banco/clasificar.js';
-import { registrarRescate, resolverAporte, recordatorio, totalPendiente } from '../dominio/banco/reposiciones.js';
+import { registrarRescate, resolverAporte, elegirCaixinha, recordatorio, totalPendiente } from '../dominio/banco/reposiciones.js';
 import { normalizarConfiguracion, configuracionPorDefecto, ISPB_CAIXA } from '../dominio/banco/propios.js';
 import { normalizarTexto, soloDigitos } from '../dominio/predicados.js';
 import { periodoDeFecha, anteriorPeriodo, diaDeFecha } from '../dominio/periodo.js';
-import { DIA_ADELANTO_POR_DEFECTO } from '../dominio/ciclo.js';
+import { DIA_ADELANTO_POR_DEFECTO, ORDEN_LLENADO_POR_DEFECTO, metasDe } from '../dominio/ciclo.js';
 import { formatear } from '../dominio/dinero.js';
 import { destinosDe } from '../dominio/destinos.js';
 import { POR_ID as CATEGORIAS } from '../dominio/categorias.js';
@@ -259,6 +259,42 @@ export function crearBanco(repo, comandos, reloj) {
     return anotar(reg, 'pendiente', 'INGRESO_RECHAZADO', { clasificacion: c });
   }
 
+  /**
+   * Nubank no dice a qué Caixinha fue un aporte: se deduce de tus metas del
+   * mes (dominio/banco/reposiciones.elegirCaixinha). Si sale una sola, se
+   * apunta como gasto de ese techo con su destino; si no, se pregunta.
+   */
+  async function aporteAutomatico(reg, restoCents, destinos) {
+    const mov = reg.mov;
+    const ajustes = (await repo.ajustes()) ?? {};
+    const periodo = await comandos.periodoActual();
+    const base = ajustes.ciclo?.metaCents || ajustes.ingresoNormal?.montoCents || 0;
+    const metas = base ? metasDe(base, periodo.pesos ?? ajustes.pesos ?? {}) : {};
+    const enviado = {};
+    for (const m of await repo.movimientos({ periodId: periodo.id })) {
+      if (m.tipo === 'gasto' && destinos.some((d) => d.bucket === m.bucket && d.destinoId === m.destinoId)) enviado[m.bucket] = (enviado[m.bucket] ?? 0) + m.importeCents;
+    }
+    const margenes = {};
+    for (const b of Object.keys(periodo.techos ?? {})) margenes[b] = (periodo.techos[b] ?? 0) - (periodo.totales?.[b] ?? 0);
+    const eleccion = elegirCaixinha({ importeCents: restoCents, destinos, metas, enviado, margenes, orden: ajustes.ciclo?.orden ?? ORDEN_LLENADO_POR_DEFECTO });
+    if (!eleccion) return null;
+
+    const donde = await ubicacion(mov);
+    const r = await comandos.registrarGasto({
+      importeCents: restoCents,
+      bucket: eleccion.bucket,
+      destinoId: eleccion.destinoId,
+      ts: donde.ts,
+      localDate: donde.localDate,
+      periodId: donde.periodId,
+      nota: ['Aporte a Caixinha', donde.nota].filter(Boolean).join(' · '),
+      origen: 'nubank',
+      externalRef: reg.idExterno,
+      fechaReal: donde.fechaReal,
+    });
+    return r.ok ? { ...eleccion, movementId: r.movimiento.id } : null;
+  }
+
   async function procesarUno(reg, cl, desde) {
     const mov = reg.mov;
 
@@ -288,6 +324,10 @@ export function crearBanco(repo, comandos, reloj) {
         const extra = { clasificacion: c, reposicionCents: r.reposicionCents, restoCents: r.restoCents };
         if (r.resultado.tipo === 'reposicion') return anotar(reg, 'reposicion', c.ruleId, extra);
         if (r.resultado.tipo === 'enlazar') return anotar(reg, 'conciliado', 'ENLAZADO_CON_MANUAL', { ...extra, movementId: r.resultado.movementId });
+        if (r.resultado.motivo === 'ELEGIR_CAIXINHA') {
+          const auto = await aporteAutomatico(reg, r.restoCents, e.config.caixinha.destinos);
+          if (auto) return anotar(reg, 'contabilizado', `CAIXINHA_${auto.regla}`, { ...extra, movementId: auto.movementId, caixinha: { bucket: auto.bucket, destinoId: auto.destinoId, regla: auto.regla } });
+        }
         return anotar(reg, 'pendiente', r.resultado.motivo, { ...extra, opciones: r.resultado.opciones, candidatos: r.resultado.candidatos });
       }
 
@@ -340,7 +380,13 @@ export function crearBanco(repo, comandos, reloj) {
   async function procesar() {
     const cl = await clasificador();
     const desde = await importarDesde();
-    const nuevos = await repo.bancoPorEstado('nuevo');
+    // Aportes que esperaban «¿a qué Caixinha?» se reintentan: ahora FINC lo
+    // deduce solo. Lo que ya decidiste tú no se toca.
+    const sinCaixinha = (await repo.bancoPorEstado('pendiente')).filter((r) => r.motivo === 'ELEGIR_CAIXINHA' && r.decididoPor !== 'usuario');
+    sinCaixinha.sort((a, b) => (a.mov.localDate < b.mov.localDate ? -1 : a.mov.localDate > b.mov.localDate ? 1 : 0));
+    // Por fecha: la Caixinha de un aporte depende de lo que ya se llenó antes.
+    const porFecha = (a, b) => (a.mov.localDate < b.mov.localDate ? -1 : a.mov.localDate > b.mov.localDate ? 1 : (a.seq ?? 0) - (b.seq ?? 0));
+    const nuevos = [...sinCaixinha, ...(await repo.bancoPorEstado('nuevo')).sort(porFecha)];
     const resumen = {};
     for (const reg of nuevos) {
       const hecho = await procesarUno(reg, cl, desde);

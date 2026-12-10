@@ -217,28 +217,59 @@ test('aporte que coincide con lo que apuntaste en FINC: se enlaza, no se duplica
   assert.equal(reg.movementId, manual.movimiento.id);
 });
 
-test('aporte sin pista: FINC pregunta a cuál de tus Caixinhas fue', async () => {
-  const { banco, comandos, importar } = await montar();
+test('aporte sin pista en el banco: FINC deduce la Caixinha por tu orden de llenado (Reserva primero)', async () => {
+  const { banco, comandos, repo, importar } = await montar();
   const a = aporte(80);
+  await importar(a);
+  assert.equal((await banco.pendientes()).length, 0);
+  const reg = await repo.bancoRegistro(a.idExterno);
+  assert.equal(reg.estado, 'contabilizado');
+  assert.deepEqual(reg.caixinha, { bucket: 'RESERVA', destinoId: 'cachinha', regla: 'FALTA_EN_META' });
+  assert.equal((await comandos.periodoActual()).totales.RESERVA, u(80));
+});
+
+test('aporte del importe exacto de una meta: va a esa Caixinha (500 = 25 % de 2000 → Inversión)', async () => {
+  const { comandos, repo, importar } = await montar();
+  const a = aporte(500);
+  await importar(a);
+  const reg = await repo.bancoRegistro(a.idExterno);
+  assert.equal(reg.caixinha.bucket, 'INVERSION');
+  assert.equal((await comandos.periodoActual()).totales.INVERSION, u(500));
+});
+
+test('aporte que completa lo que falta: Reserva llena, el siguiente va a Inversión', async () => {
+  const { comandos, repo, importar } = await montar();
+  const a1 = aporte(250, { localDate: '2026-12-03' });
+  const a2 = aporte(50, { localDate: '2026-12-04' }); // a Reserva le faltan justo 50
+  const a3 = aporte(40, { localDate: '2026-12-05' }); // Reserva completa → Inversión
+  await importar(a1);
+  await importar(a2);
+  await importar(a3);
+  assert.equal((await repo.bancoRegistro(a2.idExterno)).caixinha.regla, 'COMPLETA_META');
+  assert.equal((await repo.bancoRegistro(a3.idExterno)).caixinha.bucket, 'INVERSION');
+  const p = await comandos.periodoActual();
+  assert.equal(p.totales.RESERVA, u(300));
+  assert.equal(p.totales.INVERSION, u(40));
+});
+
+test('aporte que no cabe en ninguna Caixinha: FINC pregunta', async () => {
+  const { banco, comandos, importar } = await montar();
+  const a = aporte(5000);
   await importar(a);
   const [p] = await banco.pendientes();
   assert.equal(p.motivo, 'ELEGIR_CAIXINHA');
   assert.deepEqual(p.opciones.map((o) => `${o.bucket}/${o.destinoId}`), ['INVERSION/cachinha', 'RESERVA/cachinha', 'RECOMPENSAS/plan-hotel']);
-
-  const r = await banco.resolver(a.idExterno, { accion: 'caixinha', bucket: 'RECOMPENSAS', destinoId: 'plan-hotel' });
-  assert.equal(r.ok, true);
-  assert.equal((await comandos.periodoActual()).totales.RECOMPENSAS, u(80));
+  assert.equal((await comandos.periodoActual()).totales.RESERVA, 0);
 });
 
-test('aporte que repone en parte: solo el resto se pregunta y se contabiliza', async () => {
-  const { banco, comandos, importar } = await montar();
+test('aporte que repone en parte: solo el resto va a una Caixinha', async () => {
+  const { comandos, repo, importar } = await montar();
   await importar(rescate(30, { localDate: '2026-12-02' }));
   const a = aporte(100, { localDate: '2026-12-04' });
   await importar(a);
-  const [p] = await banco.pendientes();
-  assert.equal(p.reposicionCents, u(30));
-  assert.equal(p.restoCents, u(70));
-  await banco.resolver(a.idExterno, { accion: 'caixinha', bucket: 'RESERVA', destinoId: 'cachinha' });
+  const reg = await repo.bancoRegistro(a.idExterno);
+  assert.equal(reg.reposicionCents, u(30));
+  assert.equal(reg.restoCents, u(70));
   assert.equal((await comandos.periodoActual()).totales.RESERVA, u(70));
 });
 
@@ -432,7 +463,7 @@ test('Ajustes: habilitar una cuenta propia cambia la clasificación de lo que ll
 test('Ajustes: quitar Plan de hotel de Caixinha lo saca de las opciones del aporte', async () => {
   const { banco, importar } = await montar();
   await banco.config.alternarCaixinha('RECOMPENSAS', 'plan-hotel');
-  await importar(aporte(10));
+  await importar(aporte(5000));
   const [p] = await banco.pendientes();
   assert.deepEqual(p.opciones.map((o) => o.bucket), ['INVERSION', 'RESERVA']);
 });
