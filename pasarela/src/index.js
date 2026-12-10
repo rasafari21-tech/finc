@@ -75,6 +75,7 @@ export async function atender(peticion, env) {
       ultimoIntento: c.ultimoIntento ?? null,
       ultimoRefreshNubank: c.ultimoRefresco ?? null,
       errorCodigo: c.errorCodigo ?? null,
+      errorDetalle: c.errorDetalle ?? null,
     });
   }
 
