@@ -62,6 +62,22 @@ export async function atender(peticion, env) {
   const almacen = crearAlmacen(env.DB);
   const ruta = `${peticion.method} ${url.pathname}`;
 
+  // Salud: sin token y sin datos. Solo si funciona y cuándo importó por
+  // última vez, para diagnosticar sin la clave del iPhone. Nunca importes,
+  // descripciones ni cuántos movimientos hay.
+  if (ruta === 'GET /salud') {
+    const c = await almacen.conexion();
+    return responder({
+      emparejado: Boolean(await almacen.dispositivo()),
+      tieneMovimientos: (await almacen.contar()) > 0,
+      estado: c.estado ?? null,
+      ultimaSyncOk: c.ultimaSyncOk ?? null,
+      ultimoIntento: c.ultimoIntento ?? null,
+      ultimoRefreshNubank: c.ultimoRefresco ?? null,
+      errorCodigo: c.errorCodigo ?? null,
+    });
+  }
+
   if (ruta === 'POST /emparejar') {
     const cuerpo = await peticion.json().catch(() => null);
     // Distinguir «no hay código configurado» de «no coincide»: solo dice si

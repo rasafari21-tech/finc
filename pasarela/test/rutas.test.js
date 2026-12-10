@@ -183,3 +183,15 @@ test('emparejar: una frase con espacios de 24+ caracteres vale aunque sin espaci
   const r = await pedir(env, 'POST', '/emparejar', { cuerpo: { codigo: 'Mi casa es azul y roja ok', clavePublica: par.publicaJwk } });
   assert.equal(r.status, 200);
 });
+
+test('/salud: sin token, sin datos; solo estado', async () => {
+  const { env } = await emparejado();
+  await importar(env);
+  const r = await pedir(env, 'GET', '/salud');
+  assert.equal(r.status, 200);
+  const j = await r.json();
+  assert.equal(j.emparejado, true);
+  assert.equal(j.tieneMovimientos, true);
+  assert.equal(j.estado, 'ACTIVA');
+  assert.ok(!JSON.stringify(j).match(/Ficticio|importe|\d{3}\.\d{3}/));
+});
