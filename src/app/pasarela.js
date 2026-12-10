@@ -119,8 +119,18 @@ export function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalT
     /** Estado de la conexión con Nubank según la pasarela. */
     async estado() {
       const r = await pedir('/estado');
-      await repo.guardarEstadoBanco({ conexion: r });
-      return r;
+      const { saldos, ...conexion } = r;
+      await repo.guardarEstadoBanco({ conexion });
+      if (saldos?.cuerpo) {
+        try {
+          const { privada } = await repo.dispositivoBanco();
+          const s = JSON.parse(await descifrar(saldos.cuerpo, privada, 'saldos'));
+          await repo.guardarEstadoBanco({ saldos: { ...s, ts: saldos.ts } });
+        } catch {
+          // un sobre que no es nuestro no rompe la sincronización
+        }
+      }
+      return conexion;
     },
 
     /**

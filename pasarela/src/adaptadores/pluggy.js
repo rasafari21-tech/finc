@@ -191,6 +191,26 @@ export function crearProveedorPluggy({ clientId, clientSecret, itemId, fetch: f 
       };
     },
 
+    /**
+     * Dinero real en Nubank: saldo de la cuenta, deuda de la tarjeta y lo que
+     * hay en Caixinhas (cada aporte es un CDB; se suman sus saldos).
+     */
+    async saldos() {
+      const cuentas = (await get(`/accounts?itemId=${item}`)).results ?? [];
+      const cents = (n) => parsearCentavos(Number(n ?? 0)) ?? 0;
+      const cuentaCents = cuentas.filter((c) => c.type === 'BANK').reduce((t, c) => t + cents(c.balance), 0);
+      const tarjetaCents = cuentas.filter((c) => c.type === 'CREDIT').reduce((t, c) => t + Math.abs(cents(c.balance)), 0);
+      let caixinhasCents = null;
+      try {
+        const inv = (await get(`/investments?itemId=${item}&pageSize=500`)).results ?? [];
+        caixinhasCents = inv.reduce((t, i) => t + cents(i.balance), 0);
+      } catch {
+        caixinhasCents = null; // sin permiso de inversiones: se muestra solo la cuenta
+      }
+      const fecha = cuentas.map((c) => c.updatedAt).filter(Boolean).sort().pop() ?? null;
+      return { cuentaCents, tarjetaCents, caixinhasCents, fecha };
+    },
+
     async movimientos() {
       const cuentas = (await get(`/accounts?itemId=${item}`)).results ?? [];
       const salida = [];
