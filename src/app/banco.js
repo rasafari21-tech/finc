@@ -23,7 +23,7 @@ import { destinosDe } from '../dominio/destinos.js';
 import { POR_ID as CATEGORIAS } from '../dominio/categorias.js';
 
 /** Versión de la reconstrucción automática del mes: subirla rehace el mes una vez más. */
-export const VERSION_RECONSTRUCCION = 4;
+export const VERSION_RECONSTRUCCION = 5;
 
 /** D19: un ingreso desde este importe es parte del ingreso base (llena metas); por debajo, informal. */
 export const UMBRAL_INGRESO_BASE = 10_000;
@@ -426,6 +426,11 @@ export function crearBanco(repo, comandos, reloj) {
           const cand = await candidatosManuales(mov, { excluir: reg.manualesDescartados ?? [] });
           if (cand.length) return anotar(reg, 'pendiente', 'POSIBLE_MANUAL', { clasificacion: c, candidatos: cand.map((x) => x.id), candidatosInfo: cand });
         }
+        // D21: una salida que ninguna regla reconoce entra en Esenciales como
+        // «Otros», sin preguntar (Esenciales se ancla al saldo real del banco).
+        if (mov.sentido === 'debito' && (c.motivo ?? 'SIN_REGLA') === 'SIN_REGLA' && (await estado()).config.salidasSinReglaAEsenciales) {
+          return registrarEnLibro(reg, { ...c, accion: 'gasto', bucket: 'ESENCIALES', categoryId: 'otros-esenciales', ruleId: 'SIN_REGLA_A_ESENCIALES' }, {});
+        }
         return anotar(reg, 'pendiente', c.motivo ?? 'SIN_REGLA', { clasificacion: c });
       }
     }
@@ -446,6 +451,32 @@ export function crearBanco(repo, comandos, reloj) {
     const fecha = abierto.inicio ?? `${abierto.id}-01`;
     await repo.guardarEstadoBanco({ rescatesDesde: fecha });
     return fecha;
+  }
+
+  /**
+   * D21: Esenciales «libres» = exactamente el saldo de tu cuenta en Nubank
+   * (último refresco). Un ajuste por periodo, ligado a un id fijo, que se
+   * rehace cada vez: solo queda el último.
+   */
+  async function ajustarAlBanco() {
+    const e = await repo.estadoBanco();
+    const cuenta = e.saldos?.cuentaCents;
+    if (typeof cuenta !== 'number') return null;
+    const periodo = await comandos.periodoActual();
+    const id = `ajuste-banco:${periodo.id}`;
+    const previas = (await repo.asignaciones(periodo.id)).filter((a) => a.movementId === id);
+    const yaAjustado = previas.reduce((t, a) => t + a.centavos, 0);
+    const sinAjuste = (periodo.techos.ESENCIALES ?? 0) - yaAjustado - (periodo.totales.ESENCIALES ?? 0);
+    const delta = cuenta - sinAjuste;
+    if (delta === yaAjustado) return { deltaCents: delta, cambiado: false };
+    for (const a of previas) await repo.motor.borrar('allocations', a.id);
+    const techos = { ...periodo.techos, ESENCIALES: (periodo.techos.ESENCIALES ?? 0) - yaAjustado + delta };
+    await repo.agregarAsignaciones({
+      asignaciones: delta ? [{ movementId: id, bucket: 'ESENCIALES', centavos: delta, motivo: 'ajuste-banco' }] : [],
+      periodo: { ...periodo, techos },
+      evento: { tipo: 'AJUSTE_AL_BANCO', periodId: periodo.id, detalle: { deltaCents: delta } },
+    });
+    return { deltaCents: delta, cambiado: true };
   }
 
   /** Procesa lo nuevo de la bandeja, en orden de llegada. */
@@ -673,6 +704,7 @@ export function crearBanco(repo, comandos, reloj) {
     }
 
     await repo.agregarEvento({ tipo: 'BANCO_DECIDIDO', detalle: { accion: d.accion, recordar: d.recordar ?? null } });
+    await ajustarAlBanco();
     return { ok: true, registro: hecho, regla, aplicadaA };
   }
 
@@ -822,6 +854,7 @@ export function crearBanco(repo, comandos, reloj) {
     await repo.guardarEstadoBanco({ deudas, importarDesde: inicio, ...(conCiclo && conDatos ? { reconstruidoPeriodo: abierto.id, reconstruidoConDatos: true, reconstruccionVersion: VERSION_RECONSTRUCCION } : { reconstruidoPeriodo: null }) });
 
     const resumen = await procesar();
+    await ajustarAlBanco();
     await repo.agregarEvento({ tipo: 'MES_RECONSTRUIDO', periodId: abierto.id, detalle: { quitados, inicio } });
     return { ok: true, quitados, inicio, resumen, pendientes: (await pendientes()).length };
   }
@@ -892,5 +925,5 @@ export function crearBanco(repo, comandos, reloj) {
     return copia ? { ts: copia.ts, periodId: copia.periodId } : null;
   }
 
-  return { recibir, procesar, pendientes, resolver, resumen, estado, importarDesde, rescatesDesde, config, reconstruirMes, deshacerReconstruccion, hayCopiaReconstruccion, asegurarConfiguracion, asegurarMesDesdeBanco };
+  return { recibir, procesar, pendientes, resolver, resumen, estado, importarDesde, rescatesDesde, ajustarAlBanco, config, reconstruirMes, deshacerReconstruccion, hayCopiaReconstruccion, asegurarConfiguracion, asegurarMesDesdeBanco };
 }

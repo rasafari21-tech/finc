@@ -103,7 +103,7 @@ test('cron: importa, cuenta lo que necesita decisión y envía un push; el iPhon
     atender(new Request(`https://pasarela.ejemplo${ruta}`, { method: metodo, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: cuerpo ? JSON.stringify(cuerpo) : undefined }), env);
 
   const { token } = await (await pedir('POST', '/emparejar', { codigo: env.CODIGO_EMPAREJAR, clavePublica: par.publicaJwk })).json();
-  await pedir('POST', '/config', { config: {} }, token);
+  await pedir('POST', '/config', { config: { salidasSinReglaAEsenciales: false } }, token);
   const { clave } = await (await pedir('GET', '/push/clave', null, token)).json();
   assert.ok(clave.length > 80);
   await pedir('POST', '/push/suscribir', { suscripcion: { endpoint: 'https://web.push.apple.com/sub-ficticia', keys: { p256dh: 'x', auth: 'y' } } }, token);

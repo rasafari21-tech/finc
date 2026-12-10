@@ -123,7 +123,9 @@ export async function ejecutarCiclo({ almacen, proveedor, cifrar, importarClave,
         // fueron con tus metas (elegirCaixinha). Solo cuenta lo que no tiene regla.
         // Los rescates se declaran (D17) desde la fecha que diga la app (D18).
         const rescateADeclarar = accion === 'rescate' && config?.rescatesDesde && mov.localDate >= config.rescatesDesde;
-        if (accion === 'pendiente' || rescateADeclarar) porDecidir += 1;
+        // D21: las salidas sin regla entran solas en Esenciales; no se preguntan.
+        const salidaSinRegla = config.salidasSinReglaAEsenciales !== false && accion === 'pendiente' && mov.sentido === 'debito' && clasificador.clasificar(mov).motivo === 'SIN_REGLA';
+        if ((accion === 'pendiente' && !salidaSinRegla) || rescateADeclarar) porDecidir += 1;
       }
     }
     cambios.push({

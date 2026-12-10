@@ -166,6 +166,7 @@ export function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalT
         }
 
         const procesados = await banco.procesar();
+        await banco.ajustarAlBanco(); // D21: Esenciales = saldo real de la cuenta
         await repo.guardarEstadoBanco({ ultimaSyncOk: reloj.ahora(), ultimoError: null });
         return { ok: true, recibidos, procesados, pendientes: (await banco.pendientes()).length };
       } catch (e) {

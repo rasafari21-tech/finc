@@ -1905,7 +1905,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-const VERSION_APP = 'v32';
+const VERSION_APP = 'v33';
 
 let registroSW = null;
 let recargaPendiente = false;
@@ -3783,7 +3783,7 @@ function crearComandos(repo, reloj) {
       await repo.agregarEvento({ tipo: 'CICLO_ANTICIPADO', periodId: conInicio.id, detalle: { inicio: fecha, cerrado: abierto.id } });
       // Un mes que nace con el adelanto ya se construye desde el banco: no
       // hace falta reconstruirlo.
-      await repo.guardarEstadoBanco({ reconstruidoPeriodo: conInicio.id, reconstruidoConDatos: true, reconstruccionVersion: 4 }); // = VERSION_RECONSTRUCCION de banco.js
+      await repo.guardarEstadoBanco({ reconstruidoPeriodo: conInicio.id, reconstruidoConDatos: true, reconstruccionVersion: 5 }); // = VERSION_RECONSTRUCCION de banco.js
       return { ok: true, periodo: conInicio, cierre: r };
     },
 
@@ -4466,7 +4466,7 @@ const { destinosDe } = __req('src/dominio/destinos.js');
 const { POR_ID: CATEGORIAS } = __req('src/dominio/categorias.js');
 
 /** Versión de la reconstrucción automática del mes: subirla rehace el mes una vez más. */
-const VERSION_RECONSTRUCCION = 4;
+const VERSION_RECONSTRUCCION = 5;
 
 /** D19: un ingreso desde este importe es parte del ingreso base (llena metas); por debajo, informal. */
 const UMBRAL_INGRESO_BASE = 10_000;
@@ -4869,6 +4869,11 @@ function crearBanco(repo, comandos, reloj) {
           const cand = await candidatosManuales(mov, { excluir: reg.manualesDescartados ?? [] });
           if (cand.length) return anotar(reg, 'pendiente', 'POSIBLE_MANUAL', { clasificacion: c, candidatos: cand.map((x) => x.id), candidatosInfo: cand });
         }
+        // D21: una salida que ninguna regla reconoce entra en Esenciales como
+        // «Otros», sin preguntar (Esenciales se ancla al saldo real del banco).
+        if (mov.sentido === 'debito' && (c.motivo ?? 'SIN_REGLA') === 'SIN_REGLA' && (await estado()).config.salidasSinReglaAEsenciales) {
+          return registrarEnLibro(reg, { ...c, accion: 'gasto', bucket: 'ESENCIALES', categoryId: 'otros-esenciales', ruleId: 'SIN_REGLA_A_ESENCIALES' }, {});
+        }
         return anotar(reg, 'pendiente', c.motivo ?? 'SIN_REGLA', { clasificacion: c });
       }
     }
@@ -4889,6 +4894,32 @@ function crearBanco(repo, comandos, reloj) {
     const fecha = abierto.inicio ?? `${abierto.id}-01`;
     await repo.guardarEstadoBanco({ rescatesDesde: fecha });
     return fecha;
+  }
+
+  /**
+   * D21: Esenciales «libres» = exactamente el saldo de tu cuenta en Nubank
+   * (último refresco). Un ajuste por periodo, ligado a un id fijo, que se
+   * rehace cada vez: solo queda el último.
+   */
+  async function ajustarAlBanco() {
+    const e = await repo.estadoBanco();
+    const cuenta = e.saldos?.cuentaCents;
+    if (typeof cuenta !== 'number') return null;
+    const periodo = await comandos.periodoActual();
+    const id = `ajuste-banco:${periodo.id}`;
+    const previas = (await repo.asignaciones(periodo.id)).filter((a) => a.movementId === id);
+    const yaAjustado = previas.reduce((t, a) => t + a.centavos, 0);
+    const sinAjuste = (periodo.techos.ESENCIALES ?? 0) - yaAjustado - (periodo.totales.ESENCIALES ?? 0);
+    const delta = cuenta - sinAjuste;
+    if (delta === yaAjustado) return { deltaCents: delta, cambiado: false };
+    for (const a of previas) await repo.motor.borrar('allocations', a.id);
+    const techos = { ...periodo.techos, ESENCIALES: (periodo.techos.ESENCIALES ?? 0) - yaAjustado + delta };
+    await repo.agregarAsignaciones({
+      asignaciones: delta ? [{ movementId: id, bucket: 'ESENCIALES', centavos: delta, motivo: 'ajuste-banco' }] : [],
+      periodo: { ...periodo, techos },
+      evento: { tipo: 'AJUSTE_AL_BANCO', periodId: periodo.id, detalle: { deltaCents: delta } },
+    });
+    return { deltaCents: delta, cambiado: true };
   }
 
   /** Procesa lo nuevo de la bandeja, en orden de llegada. */
@@ -5116,6 +5147,7 @@ function crearBanco(repo, comandos, reloj) {
     }
 
     await repo.agregarEvento({ tipo: 'BANCO_DECIDIDO', detalle: { accion: d.accion, recordar: d.recordar ?? null } });
+    await ajustarAlBanco();
     return { ok: true, registro: hecho, regla, aplicadaA };
   }
 
@@ -5265,6 +5297,7 @@ function crearBanco(repo, comandos, reloj) {
     await repo.guardarEstadoBanco({ deudas, importarDesde: inicio, ...(conCiclo && conDatos ? { reconstruidoPeriodo: abierto.id, reconstruidoConDatos: true, reconstruccionVersion: VERSION_RECONSTRUCCION } : { reconstruidoPeriodo: null }) });
 
     const resumen = await procesar();
+    await ajustarAlBanco();
     await repo.agregarEvento({ tipo: 'MES_RECONSTRUIDO', periodId: abierto.id, detalle: { quitados, inicio } });
     return { ok: true, quitados, inicio, resumen, pendientes: (await pendientes()).length };
   }
@@ -5335,7 +5368,7 @@ function crearBanco(repo, comandos, reloj) {
     return copia ? { ts: copia.ts, periodId: copia.periodId } : null;
   }
 
-  return { recibir, procesar, pendientes, resolver, resumen, estado, importarDesde, rescatesDesde, config, reconstruirMes, deshacerReconstruccion, hayCopiaReconstruccion, asegurarConfiguracion, asegurarMesDesdeBanco };
+  return { recibir, procesar, pendientes, resolver, resumen, estado, importarDesde, rescatesDesde, ajustarAlBanco, config, reconstruirMes, deshacerReconstruccion, hayCopiaReconstruccion, asegurarConfiguracion, asegurarMesDesdeBanco };
 }
 
   __e.crearBanco = crearBanco;
@@ -5514,6 +5547,7 @@ function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalThis.fet
         }
 
         const procesados = await banco.procesar();
+        await banco.ajustarAlBanco(); // D21: Esenciales = saldo real de la cuenta
         await repo.guardarEstadoBanco({ ultimaSyncOk: reloj.ahora(), ultimoError: null });
         return { ok: true, recibidos, procesados, pendientes: (await banco.pendientes()).length };
       } catch (e) {
@@ -5617,6 +5651,8 @@ function configuracionPorDefecto() {
     bancosTarjetaPropia: [ISPB_NUBANK],
     // D14: bancos desde los que llega el adelanto del sueldo. Vacío = sin ciclo.
     adelanto: { bancos: [] },
+    // D21: una salida sin regla entra sola en Esenciales («Otros») en vez de preguntarse.
+    salidasSinReglaAEsenciales: true,
     reglas: [],
   };
 }
@@ -5649,6 +5685,7 @@ function normalizarConfiguracion(config = {}) {
     caixinha: { destinos: destinosCaixinha },
     bancosTarjetaPropia: unicos((config.bancosTarjetaPropia ?? base.bancosTarjetaPropia).map(soloDigitos).filter(Boolean)),
     adelanto: { bancos: unicos((config.adelanto?.bancos ?? []).map(soloDigitos).filter(Boolean)) },
+    salidasSinReglaAEsenciales: config.salidasSinReglaAEsenciales !== false,
     reglas: Array.isArray(config.reglas) ? config.reglas : [],
   };
 }
@@ -6186,6 +6223,7 @@ const CATALOGO = [
   cat('internet', 'Internet y telefonía', 'servicios', ESENCIALES, ['internet', 'telefono', 'movil']),
   cat('mercado', 'Supermercado', 'mercado', ESENCIALES, ['supermercado', 'mercado', 'compra']),
   cat('alimentacion', 'Comida diaria', 'alimentacion', ESENCIALES, ['comida', 'almuerzo', 'comedor']),
+  cat('otros-esenciales', 'Otros (sin clasificar)', 'otros', ESENCIALES, ['otros']),
   cat('transporte', 'Transporte al trabajo', 'transporte', ESENCIALES, ['bus', 'metro', 'gasolina', 'combustible']),
   cat('salud', 'Salud y medicamentos', 'salud', ESENCIALES, ['medico', 'farmacia', 'medicamento']),
   cat('seguros', 'Seguros', 'seguros', ESENCIALES, ['seguro', 'poliza']),

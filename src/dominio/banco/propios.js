@@ -49,6 +49,8 @@ export function configuracionPorDefecto() {
     bancosTarjetaPropia: [ISPB_NUBANK],
     // D14: bancos desde los que llega el adelanto del sueldo. Vacío = sin ciclo.
     adelanto: { bancos: [] },
+    // D21: una salida sin regla entra sola en Esenciales («Otros») en vez de preguntarse.
+    salidasSinReglaAEsenciales: true,
     reglas: [],
   };
 }
@@ -81,6 +83,7 @@ export function normalizarConfiguracion(config = {}) {
     caixinha: { destinos: destinosCaixinha },
     bancosTarjetaPropia: unicos((config.bancosTarjetaPropia ?? base.bancosTarjetaPropia).map(soloDigitos).filter(Boolean)),
     adelanto: { bancos: unicos((config.adelanto?.bancos ?? []).map(soloDigitos).filter(Boolean)) },
+    salidasSinReglaAEsenciales: config.salidasSinReglaAEsenciales !== false,
     reglas: Array.isArray(config.reglas) ? config.reglas : [],
   };
 }

@@ -86,7 +86,8 @@ test('de punta a punta: lo que importa el cron llega al libro de FINC descifrado
   const periodo = await comandos.periodoActual();
   assert.equal(periodo.id, '2026-11');
   // Mercado Ficticio (CNAE 4711) entra solo a Esenciales: R$87,35
-  assert.equal(periodo.totales.ESENCIALES, 8735);
+  // mercado 87,35 + salidas sin regla a Esenciales (D21): Pix 45,90, débito 19,90, Pix 10, cuota 33,33
+  assert.equal(periodo.totales.ESENCIALES, 19648);
 
   const res = await banco.resumen();
   assert.equal(res.emparejado, true);
@@ -119,7 +120,7 @@ test('se corta la red: error registrado, y la siguiente vez continúa sin duplic
   cortar(false);
   const s = await pasarela.sincronizar();
   assert.equal(s.ok, true);
-  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, 8735);
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, 19648);
   assert.equal((await repo.estadoBanco()).ultimoError, null);
 });
 
