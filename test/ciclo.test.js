@@ -303,3 +303,16 @@ test('un mes que empieza con el adelanto ya nace del banco: no se reconstruye', 
   await comandos.iniciarCicloAnticipado('2026-11-28');
   assert.equal(await banco.asegurarMesDesdeBanco(), null);
 });
+
+test('el adelanto se ve en el historial como «Adelanto de sueldo (Caixa)» con su fecha real', async () => {
+  const { reloj, repo, banco, comandos } = await montar();
+  reloj.fijar('2026-11-28T18:00:00Z');
+  const a = desdeCaixa(200, '2026-11-28');
+  await banco.recibir([{ seq: 1, idExterno: a.idExterno, eliminado: false, mov: a }]);
+  await banco.procesar();
+  const dic = await comandos.periodoActual();
+  const m = (await repo.movimientos({ periodId: dic.id })).find((x) => x.externalRef === a.idExterno);
+  assert.equal(m.nota, 'Adelanto de sueldo (Caixa)');
+  assert.equal(m.localDate, '2026-11-28');
+  assert.equal(m.categoryId, 'nomina');
+});

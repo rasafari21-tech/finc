@@ -234,7 +234,7 @@ export function crearBanco(repo, comandos, reloj) {
       ts: donde.ts,
       localDate: donde.localDate,
       periodId: donde.periodId,
-      nota: notaDe(mov, donde.nota),
+      nota: c.etiqueta ? `${c.etiqueta}${donde.nota ? ` · ${donde.nota}` : ''}` : notaDe(mov, donde.nota),
       origen: 'nubank',
       externalRef: reg.idExterno,
       fechaReal: donde.fechaReal,
@@ -297,7 +297,7 @@ export function crearBanco(repo, comandos, reloj) {
         // como ingreso y llena las metas en el orden elegido.
         const ajustes = await repo.ajustes();
         if (ajustes?.ciclo?.activo) await comandos.iniciarCicloAnticipado(mov.localDate);
-        const comoIngreso = { ...c, accion: 'ingreso', categoryId: 'nomina' };
+        const comoIngreso = { ...c, accion: 'ingreso', categoryId: 'nomina', etiqueta: 'Adelanto de sueldo (Caixa)' };
         if (!reg.ignorarManual) {
           const cand = await candidatosManuales(mov, { excluir: reg.manualesDescartados ?? [] });
           if (cand.length) return anotar(reg, 'pendiente', 'POSIBLE_MANUAL', { clasificacion: comoIngreso, candidatos: cand.map((x) => x.id), candidatosInfo: cand });
