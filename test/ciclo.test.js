@@ -129,8 +129,8 @@ test('los ingresos de clientes completan la meta en orden; lo que pasa de 900 es
   await banco.recibir(resto.map((m, i) => ({ seq: i + 10, idExterno: m.idExterno, eliminado: false, mov: m })));
   await banco.procesar();
   const dic = await comandos.periodoActual();
-  // meta: 450/225/135/90 + 100 extra informal (mitad Inversión, mitad Reserva)
-  assert.deepEqual(dic.techos, { ESENCIALES: u(450), INVERSION: u(225 + 50), RESERVA: u(135 + 50), RECOMPENSAS: u(90) });
+  // meta: 450/225/135/90 + 100 extra informal, a Esenciales (D19, D20)
+  assert.deepEqual(dic.techos, { ESENCIALES: u(450 + 100), INVERSION: u(225), RESERVA: u(135), RECOMPENSAS: u(90) });
   assert.equal(dic.ingresoTotal, u(1000));
 });
 
@@ -141,7 +141,7 @@ test('activar el ciclo a mitad de mes no cuenta el sueldo dos veces', async () =
   const r = await comandos.registrarIngreso({ importeCents: u(100) });
   // la meta ya estaba cumplida por el ingreso fijo: todo va como informal
   assert.deepEqual(r.deMeta, { ESENCIALES: 0, INVERSION: 0, RESERVA: 0, RECOMPENSAS: 0 });
-  assert.equal(r.reparto.INVERSION + r.reparto.RESERVA, u(100));
+  assert.equal(r.reparto.ESENCIALES + r.reparto.RESERVA, u(100));
 });
 
 test('un adelanto que llega antes del día 25 no adelanta el mes: solo llena metas', async () => {
@@ -338,4 +338,12 @@ test('una reconstrucción sin datos del banco no cuenta: cuando llegan, el mes s
   assert.equal(dic.ingresoTotal, u(900));
   assert.deepEqual(dic.techos, { ESENCIALES: u(450), INVERSION: u(225), RESERVA: u(135), RECOMPENSAS: u(90) });
   assert.equal(await banco.asegurarMesDesdeBanco(), null);
+});
+
+test('D20: en un mes sin sueldo la meta es lo que entra, repartida 50/25/15/10', async () => {
+  const { comandos } = await montar('2026-12-09T12:00:00Z');
+  const ajustes = await comandos.configurarCiclo({ activo: true, mesesSinSueldo: ['12', '01'] });
+  assert.deepEqual(ajustes.mesesSinSueldo, ['12', '01']);
+  const r = await comandos.registrarIngreso({ importeCents: u(200) });
+  assert.deepEqual(r.deMeta, { ESENCIALES: u(100), INVERSION: u(50), RESERVA: u(30), RECOMPENSAS: u(20) });
 });

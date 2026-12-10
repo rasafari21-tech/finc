@@ -101,10 +101,10 @@ test('objetivosAPesos · normaliza a 10.000 puntos básicos exactos', () => {
 
 // --- seleccion ------------------------------------------------------------
 
-test('por defecto vienen marcados Inversión y Reserva', () => {
-  assert.deepEqual(SELECCION_POR_DEFECTO, [INVERSION, RESERVA]);
-  assert.deepEqual(limpiarSeleccion(undefined), [INVERSION, RESERVA]);
-  assert.deepEqual(limpiarSeleccion([]), [INVERSION, RESERVA], 'sin nada marcado se vuelve al defecto');
+test('por defecto viene marcado Esenciales (D20)', () => {
+  assert.deepEqual(SELECCION_POR_DEFECTO, [ESENCIALES]);
+  assert.deepEqual(limpiarSeleccion(undefined), [ESENCIALES]);
+  assert.deepEqual(limpiarSeleccion([]), [ESENCIALES], 'sin nada marcado se vuelve al defecto');
 });
 
 test('la selección se ordena y se limpia de repetidos', () => {
@@ -139,13 +139,13 @@ test('sin ningún techo marcado es un error del programador, no del usuario', ()
 
 // --- reparto entre los techos marcados ------------------------------------
 
-test('por defecto · mitad Inversión, mitad Reserva', () => {
+test('por defecto · todo a Esenciales', () => {
   const p = periodo({ techos: { ESENCIALES: u(1000), INVERSION: u(500), RESERVA: u(300), RECOMPENSAS: u(200) } });
   const r = distribuirInformal(u(20), p, {});
 
-  assert.equal(r.partes[INVERSION], u(10));
-  assert.equal(r.partes[RESERVA], u(10));
-  assert.equal(r.partes[ESENCIALES], 0);
+  assert.equal(r.partes[ESENCIALES], u(20));
+  assert.equal(r.partes[RESERVA], 0);
+  assert.equal(r.partes[INVERSION], 0);
   assert.equal(r.partes[RECOMPENSAS], 0);
 });
 

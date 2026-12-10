@@ -1905,7 +1905,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-const VERSION_APP = 'v31';
+const VERSION_APP = 'v32';
 
 let registroSW = null;
 let recargaPendiente = false;
@@ -3257,6 +3257,21 @@ function crearRepo(motor, boveda) {
       return completo;
     },
 
+    /**
+     * Asignaciones sueltas ligadas a un movimiento ya escrito (p. ej. mover
+     * techo de Esenciales a una Caixinha por un aporte de más), con el
+     * periodo actualizado, en una transacción.
+     */
+    async agregarAsignaciones({ asignaciones, periodo, evento = null }) {
+      await motor.transaccion(['allocations', 'periods', 'auditLog'], async () => {
+        for (const a of asignaciones) {
+          await motor.guardar('allocations', await sellar('allocations', { id: a.id ?? nuevoId(), periodId: periodo.id, ...a }));
+        }
+        await motor.guardar('periods', await sellar('periods', periodo));
+        if (evento) await motor.guardar('auditLog', await sellar('auditLog', { ts: Date.now(), ...evento }));
+      });
+    },
+
     /** Suma un delta a un fondo y deja la entrada en su ledger. */
     async aplicarEntradaFondo(entrada) {
       const crudo = await motor.obtener('funds', entrada.fundId);
@@ -3768,12 +3783,12 @@ function crearComandos(repo, reloj) {
       await repo.agregarEvento({ tipo: 'CICLO_ANTICIPADO', periodId: conInicio.id, detalle: { inicio: fecha, cerrado: abierto.id } });
       // Un mes que nace con el adelanto ya se construye desde el banco: no
       // hace falta reconstruirlo.
-      await repo.guardarEstadoBanco({ reconstruidoPeriodo: conInicio.id, reconstruidoConDatos: true, reconstruccionVersion: 2 });
+      await repo.guardarEstadoBanco({ reconstruidoPeriodo: conInicio.id, reconstruidoConDatos: true, reconstruccionVersion: 4 }); // = VERSION_RECONSTRUCCION de banco.js
       return { ok: true, periodo: conInicio, cierre: r };
     },
 
     /** Activa o desactiva el ciclo de sueldo en partes. */
-    async configurarCiclo({ activo, metaCents, orden, diaAdelanto } = {}) {
+    async configurarCiclo({ activo, metaCents, orden, diaAdelanto, mesesSinSueldo } = {}) {
       const ajustes = await repo.ajustes();
       const ciclo = {
         ...(ajustes.ciclo ?? {}),
@@ -3782,6 +3797,8 @@ function crearComandos(repo, reloj) {
         metaCents: metaCents ?? ajustes.ciclo?.metaCents ?? null,
         orden: orden ?? ajustes.ciclo?.orden ?? ORDEN_LLENADO_POR_DEFECTO,
         diaAdelanto: diaAdelanto ?? ajustes.ciclo?.diaAdelanto ?? DIA_ADELANTO_POR_DEFECTO,
+        // D20: meses ('01'…'12') en los que no llega el sueldo: la meta es lo que entra.
+        mesesSinSueldo: mesesSinSueldo ?? ajustes.ciclo?.mesesSinSueldo,
       };
       await repo.guardarAjustes({ ...ajustes, ciclo });
       await repo.agregarEvento({ tipo: 'CICLO_CONFIGURADO', detalle: { activo: ciclo.activo, metaCents: ciclo.metaCents } });
@@ -3903,7 +3920,13 @@ function crearComandos(repo, reloj) {
       const ciclo = ajustes?.ciclo?.activo && !cmd.fueraDeMeta ? ajustes.ciclo : null;
       let deMeta = ceros();
       let restoInformal = importeCents;
-      if (ciclo) {
+      // D20: en los meses sin sueldo (p. ej. diciembre y enero) la meta es lo
+      // que de verdad entra: cada ingreso base se reparte por los pesos.
+      const sinSueldo = ciclo && (ciclo.mesesSinSueldo ?? []).includes(periodo.id.slice(5, 7));
+      if (sinSueldo) {
+        deMeta = metasDe(importeCents, periodo.pesos ?? ajustes.pesos);
+        restoInformal = 0;
+      } else if (ciclo) {
         const metas = metasDe(ciclo.metaCents || ajustes.ingresoNormal?.montoCents || 0, periodo.pesos ?? ajustes.pesos);
         const llenado = ceros();
         // Cuenta como meta ya cumplida lo llenado por el ciclo y también el
@@ -3954,6 +3977,26 @@ function crearComandos(repo, reloj) {
       const total = ceros();
       for (const b of ORDEN) total[b] = deMeta[b] + reparto.partes[b];
       return { ok: true, movimiento: mov, reparto: total, deMeta, detalleReparto: reparto, periodo: actualizado };
+    },
+
+    /**
+     * Mueve techo de un bucket a otro, ligado a un movimiento (al anularlo,
+     * se va con él). Lo usa el aporte a Caixinha que supera lo disponible en
+     * su techo: lo de más sale de Esenciales (D19).
+     */
+    async trasladarTecho({ movementId, desde, hacia, centavos }) {
+      if (!(centavos > 0) || desde === hacia) return { ok: true, centavos: 0 };
+      const periodo = await comandos.periodoActual();
+      const techos = { ...periodo.techos, [desde]: (periodo.techos[desde] ?? 0) - centavos, [hacia]: (periodo.techos[hacia] ?? 0) + centavos };
+      await repo.agregarAsignaciones({
+        asignaciones: [
+          { movementId, bucket: desde, centavos: -centavos, motivo: 'traslado' },
+          { movementId, bucket: hacia, centavos, motivo: 'traslado' },
+        ],
+        periodo: { ...periodo, techos },
+        evento: { tipo: 'TECHO_TRASLADADO', periodId: periodo.id, detalle: { desde, hacia, centavos } },
+      });
+      return { ok: true, centavos };
     },
 
     // --- corregir lo ya registrado --------------------------------------
@@ -4423,7 +4466,10 @@ const { destinosDe } = __req('src/dominio/destinos.js');
 const { POR_ID: CATEGORIAS } = __req('src/dominio/categorias.js');
 
 /** Versión de la reconstrucción automática del mes: subirla rehace el mes una vez más. */
-const VERSION_RECONSTRUCCION = 2;
+const VERSION_RECONSTRUCCION = 4;
+
+/** D19: un ingreso desde este importe es parte del ingreso base (llena metas); por debajo, informal. */
+const UMBRAL_INGRESO_BASE = 10_000;
 
 /** Para qué puedes usar un rescate de Caixinha que no vas a reponer (D17). */
 const USOS_RESCATE = ['ESENCIALES', 'INVERSION', 'RESERVA', 'RECOMPENSAS'];
@@ -4668,8 +4714,10 @@ function crearBanco(repo, comandos, reloj) {
       });
     }
 
-    // ingreso o reembolso: ingreso informal con la selección por defecto (D5, D7)
-    const r = await comandos.registrarIngreso({ ...comun, categoryId: c.categoryId ?? 'otro-ingreso' });
+    // D19: 100 o más es ingreso base (llena las metas del mes); menos de 100 y
+    // los reembolsos son informales (Esenciales y Reserva por defecto).
+    const fueraDeMeta = c.accion === 'reembolso' || mov.importeCents < UMBRAL_INGRESO_BASE;
+    const r = await comandos.registrarIngreso({ ...comun, categoryId: c.categoryId ?? 'otro-ingreso', fueraDeMeta });
     if (r.ok) return anotar(reg, 'contabilizado', c.ruleId, { movementId: r.movimiento.id, clasificacion: c });
     return anotar(reg, 'pendiente', 'INGRESO_RECHAZADO', { clasificacion: c });
   }
@@ -4695,6 +4743,7 @@ function crearBanco(repo, comandos, reloj) {
     if (!eleccion) return null;
 
     const donde = await ubicacion(mov);
+    const libre = Math.max(0, margenes[eleccion.bucket] ?? 0);
     const r = await comandos.registrarGasto({
       importeCents: restoCents,
       bucket: eleccion.bucket,
@@ -4707,7 +4756,35 @@ function crearBanco(repo, comandos, reloj) {
       externalRef: reg.idExterno,
       fechaReal: donde.fechaReal,
     });
-    return r.ok ? { ...eleccion, movementId: r.movimiento.id } : null;
+    if (!r.ok) return null;
+    await deEsenciales(r.movimiento.id, eleccion.bucket, restoCents - libre);
+    return { ...eleccion, movementId: r.movimiento.id };
+  }
+
+  /** D19: lo que una Caixinha recibe por encima de su techo sale de Esenciales. */
+  async function deEsenciales(movementId, bucket, centavos) {
+    if (centavos > 0 && bucket !== 'ESENCIALES') await comandos.trasladarTecho({ movementId, desde: 'ESENCIALES', hacia: bucket, centavos });
+  }
+
+  /** D17/D18: un rescate que no se repone suma su dinero al techo elegido. */
+  async function usarRescate(reg, uso, motivo, extra = {}) {
+    const mov = reg.mov;
+    const donde = await ubicacion(mov);
+    const r = await comandos.registrarIngreso({
+      importeCents: mov.importeCents,
+      categoryId: 'otro-ingreso',
+      buckets: [uso],
+      fueraDeMeta: true,
+      ts: donde.ts,
+      localDate: donde.localDate,
+      periodId: donde.periodId,
+      nota: ['Rescate de Caixinha', donde.nota].filter(Boolean).join(' · '),
+      origen: 'nubank',
+      externalRef: reg.idExterno,
+      fechaReal: donde.fechaReal,
+    });
+    if (!r.ok) return { error: r };
+    return { hecho: anotar(reg, 'contabilizado', motivo, { movementId: r.movimiento.id, uso, ...extra }) };
   }
 
   async function procesarUno(reg, cl, desde) {
@@ -4730,7 +4807,11 @@ function crearBanco(repo, comandos, reloj) {
         // D17: cada rescate se declara (reponer o usarlo para algo). Los del
         // mes en que se activó esto no cuentan (D18).
         const desdeR = await rescatesDesde();
-        if (!desdeR || mov.localDate < desdeR) return anotar(reg, 'rescate', 'NO_CUENTA_ESTE_MES', { clasificacion: c });
+        if (!desdeR || mov.localDate < desdeR) {
+          // Este mes no se pregunta: ese dinero volvió a la cuenta y se gastó (D19).
+          const u = await usarRescate(reg, 'ESENCIALES', 'RESCATE_ESTE_MES_A_ESENCIALES', { clasificacion: c });
+          return u.hecho ?? anotar(reg, 'pendiente', 'DECLARAR_RESCATE', { clasificacion: c, opciones: USOS_RESCATE.map((bucket) => ({ bucket })) });
+        }
         return anotar(reg, 'pendiente', 'DECLARAR_RESCATE', { clasificacion: c, opciones: USOS_RESCATE.map((bucket) => ({ bucket })) });
       }
 
@@ -4950,22 +5031,9 @@ function crearBanco(repo, comandos, reloj) {
         await repo.guardarEstadoBanco({ deudas: registrarRescate(e.deudas, mov) });
         hecho = anotar(reg, 'rescate', 'REPONER', { decididoPor: 'usuario' });
       } else if (USOS_RESCATE.includes(d.uso)) {
-        const donde = await ubicacion(mov);
-        const r = await comandos.registrarIngreso({
-          importeCents: mov.importeCents,
-          categoryId: 'otro-ingreso',
-          buckets: [d.uso],
-          fueraDeMeta: true,
-          ts: donde.ts,
-          localDate: donde.localDate,
-          periodId: donde.periodId,
-          nota: ['Rescate de Caixinha', donde.nota].filter(Boolean).join(' · '),
-          origen: 'nubank',
-          externalRef: reg.idExterno,
-          fechaReal: donde.fechaReal,
-        });
-        if (!r.ok) return { ok: false, ...r };
-        hecho = anotar(reg, 'contabilizado', 'RESCATE_USADO', { movementId: r.movimiento.id, decididoPor: 'usuario', uso: d.uso });
+        const u = await usarRescate(reg, d.uso, 'RESCATE_USADO', { decididoPor: 'usuario' });
+        if (u.error) return { ok: false, ...u.error };
+        hecho = u.hecho;
       } else {
         return { ok: false, codigo: 'USO_INVALIDO' };
       }
@@ -4976,6 +5044,8 @@ function crearBanco(repo, comandos, reloj) {
     } else if (d.accion === 'gasto' || d.accion === 'caixinha') {
       const donde = await ubicacion(mov);
       const importe = d.accion === 'caixinha' && reg.restoCents ? reg.restoCents : mov.importeCents;
+      const antes = await comandos.periodoActual();
+      const libre = Math.max(0, (antes.techos?.[d.bucket] ?? 0) - (antes.totales?.[d.bucket] ?? 0));
       const datos = d.destinoTexto
         ? { categoryId: d.categoryId ?? null, destinoId: d.destinoId ?? null, destinoTexto: d.destinoTexto }
         : await conDestino(d.bucket, { categoryId: d.categoryId ?? null, destinoId: d.destinoId ?? null }, mov);
@@ -4997,6 +5067,7 @@ function crearBanco(repo, comandos, reloj) {
         tags: d.tags,
       });
       if (!r.ok) return { ok: false, ...r };
+      if (d.accion === 'caixinha') await deEsenciales(r.movimiento.id, d.bucket, importe - libre);
       hecho = anotar(reg, 'contabilizado', 'DECIDIDO_POR_USUARIO', { movementId: r.movimiento.id, decididoPor: 'usuario' });
     } else if (d.accion === 'ingreso') {
       const donde = await ubicacion(mov);
@@ -5216,6 +5287,11 @@ function crearBanco(repo, comandos, reloj) {
     }
     const tras = await repo.ajustes();
     const e = await estado();
+    // D20: meses sin sueldo (no te pagan los 700): diciembre y enero.
+    if (tras?.ciclo?.activo && !Array.isArray(tras.ciclo.mesesSinSueldo)) {
+      await comandos.configurarCiclo({ ...tras.ciclo, mesesSinSueldo: ['12', '01'] });
+      cambiado = true;
+    }
     // D18: los rescates del mes en curso no cuentan; desde el siguiente, se declaran.
     if (!e.rescatesDesdePeriodo) {
       await repo.guardarEstadoBanco({ rescatesDesdePeriodo: siguientePeriodo((await comandos.periodoActual()).id) });
@@ -5264,6 +5340,7 @@ function crearBanco(repo, comandos, reloj) {
 
   __e.crearBanco = crearBanco;
   __e.VERSION_RECONSTRUCCION = VERSION_RECONSTRUCCION;
+  __e.UMBRAL_INGRESO_BASE = UMBRAL_INGRESO_BASE;
   __e.USOS_RESCATE = USOS_RESCATE;
   __e.ESTADOS_FINALES = ESTADOS_FINALES;
 };
@@ -6323,7 +6400,9 @@ const { repartirRedondo } = __req('src/dominio/redondeo.js');
 const { sumar } = __req('src/dominio/dinero.js');
 
 /** Lo que viene marcado al abrir el modo ingreso. */
-const SELECCION_POR_DEFECTO = [INVERSION, RESERVA];
+// D19/D20: lo informal va a Esenciales; Reserva solo cuenta lo que de verdad
+// guardas en la Caixinha (un aporte de más toma techo de Esenciales).
+const SELECCION_POR_DEFECTO = [ESENCIALES];
 
 /**
  * Reparte 10.000 puntos basicos en partes iguales entre los techos marcados.
@@ -9850,7 +9929,8 @@ function resolverAporte({ aporte, deudas, manuales = [], destinosCaixinha, toler
  *   1. COMPLETA_META   el importe es justo lo que le falta a una meta.
  *   2. IMPORTE_DE_META el importe es justo una meta entera (135 = Reserva…).
  *   3. FALTA_EN_META   la primera meta, en tu orden de llenado, que aún no
- *                      está completa y en la que cabe entero.
+ *                      está completa (lo que no quepa en su techo sale de
+ *                      Esenciales, D19).
  *   4. CABE_EN_TECHO   el primer techo, en ese orden, con margen para él.
  *
  * Si ninguna regla da exactamente una Caixinha, devuelve null y FINC pregunta.
@@ -9879,7 +9959,7 @@ function elegirCaixinha({ importeCents, destinos, metas = {}, enviado = {}, marg
   return (
     solo(unicos.filter((d) => falta(d) > 0 && falta(d) === importeCents), 'COMPLETA_META') ??
     solo(unicos.filter((d) => meta(d) > 0 && meta(d) === importeCents), 'IMPORTE_DE_META') ??
-    primero(enOrden.filter((d) => falta(d) >= importeCents && cabe(d)), 'FALTA_EN_META') ??
+    primero(enOrden.filter((d) => falta(d) > 0), 'FALTA_EN_META') ??
     primero(enOrden.filter(cabe), 'CABE_EN_TECHO')
   );
 }

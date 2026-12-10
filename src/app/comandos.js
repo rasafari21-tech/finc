@@ -334,12 +334,12 @@ export function crearComandos(repo, reloj) {
       await repo.agregarEvento({ tipo: 'CICLO_ANTICIPADO', periodId: conInicio.id, detalle: { inicio: fecha, cerrado: abierto.id } });
       // Un mes que nace con el adelanto ya se construye desde el banco: no
       // hace falta reconstruirlo.
-      await repo.guardarEstadoBanco({ reconstruidoPeriodo: conInicio.id, reconstruidoConDatos: true, reconstruccionVersion: 2 });
+      await repo.guardarEstadoBanco({ reconstruidoPeriodo: conInicio.id, reconstruidoConDatos: true, reconstruccionVersion: 4 }); // = VERSION_RECONSTRUCCION de banco.js
       return { ok: true, periodo: conInicio, cierre: r };
     },
 
     /** Activa o desactiva el ciclo de sueldo en partes. */
-    async configurarCiclo({ activo, metaCents, orden, diaAdelanto } = {}) {
+    async configurarCiclo({ activo, metaCents, orden, diaAdelanto, mesesSinSueldo } = {}) {
       const ajustes = await repo.ajustes();
       const ciclo = {
         ...(ajustes.ciclo ?? {}),
@@ -348,6 +348,8 @@ export function crearComandos(repo, reloj) {
         metaCents: metaCents ?? ajustes.ciclo?.metaCents ?? null,
         orden: orden ?? ajustes.ciclo?.orden ?? ORDEN_LLENADO_POR_DEFECTO,
         diaAdelanto: diaAdelanto ?? ajustes.ciclo?.diaAdelanto ?? DIA_ADELANTO_POR_DEFECTO,
+        // D20: meses ('01'…'12') en los que no llega el sueldo: la meta es lo que entra.
+        mesesSinSueldo: mesesSinSueldo ?? ajustes.ciclo?.mesesSinSueldo,
       };
       await repo.guardarAjustes({ ...ajustes, ciclo });
       await repo.agregarEvento({ tipo: 'CICLO_CONFIGURADO', detalle: { activo: ciclo.activo, metaCents: ciclo.metaCents } });
@@ -469,7 +471,13 @@ export function crearComandos(repo, reloj) {
       const ciclo = ajustes?.ciclo?.activo && !cmd.fueraDeMeta ? ajustes.ciclo : null;
       let deMeta = ceros();
       let restoInformal = importeCents;
-      if (ciclo) {
+      // D20: en los meses sin sueldo (p. ej. diciembre y enero) la meta es lo
+      // que de verdad entra: cada ingreso base se reparte por los pesos.
+      const sinSueldo = ciclo && (ciclo.mesesSinSueldo ?? []).includes(periodo.id.slice(5, 7));
+      if (sinSueldo) {
+        deMeta = metasDe(importeCents, periodo.pesos ?? ajustes.pesos);
+        restoInformal = 0;
+      } else if (ciclo) {
         const metas = metasDe(ciclo.metaCents || ajustes.ingresoNormal?.montoCents || 0, periodo.pesos ?? ajustes.pesos);
         const llenado = ceros();
         // Cuenta como meta ya cumplida lo llenado por el ciclo y también el
@@ -520,6 +528,26 @@ export function crearComandos(repo, reloj) {
       const total = ceros();
       for (const b of ORDEN) total[b] = deMeta[b] + reparto.partes[b];
       return { ok: true, movimiento: mov, reparto: total, deMeta, detalleReparto: reparto, periodo: actualizado };
+    },
+
+    /**
+     * Mueve techo de un bucket a otro, ligado a un movimiento (al anularlo,
+     * se va con él). Lo usa el aporte a Caixinha que supera lo disponible en
+     * su techo: lo de más sale de Esenciales (D19).
+     */
+    async trasladarTecho({ movementId, desde, hacia, centavos }) {
+      if (!(centavos > 0) || desde === hacia) return { ok: true, centavos: 0 };
+      const periodo = await comandos.periodoActual();
+      const techos = { ...periodo.techos, [desde]: (periodo.techos[desde] ?? 0) - centavos, [hacia]: (periodo.techos[hacia] ?? 0) + centavos };
+      await repo.agregarAsignaciones({
+        asignaciones: [
+          { movementId, bucket: desde, centavos: -centavos, motivo: 'traslado' },
+          { movementId, bucket: hacia, centavos, motivo: 'traslado' },
+        ],
+        periodo: { ...periodo, techos },
+        evento: { tipo: 'TECHO_TRASLADADO', periodId: periodo.id, detalle: { desde, hacia, centavos } },
+      });
+      return { ok: true, centavos };
     },
 
     // --- corregir lo ya registrado --------------------------------------

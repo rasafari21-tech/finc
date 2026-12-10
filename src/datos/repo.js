@@ -282,6 +282,21 @@ export function crearRepo(motor, boveda) {
       return completo;
     },
 
+    /**
+     * Asignaciones sueltas ligadas a un movimiento ya escrito (p. ej. mover
+     * techo de Esenciales a una Caixinha por un aporte de más), con el
+     * periodo actualizado, en una transacción.
+     */
+    async agregarAsignaciones({ asignaciones, periodo, evento = null }) {
+      await motor.transaccion(['allocations', 'periods', 'auditLog'], async () => {
+        for (const a of asignaciones) {
+          await motor.guardar('allocations', await sellar('allocations', { id: a.id ?? nuevoId(), periodId: periodo.id, ...a }));
+        }
+        await motor.guardar('periods', await sellar('periods', periodo));
+        if (evento) await motor.guardar('auditLog', await sellar('auditLog', { ts: Date.now(), ...evento }));
+      });
+    },
+
     /** Suma un delta a un fondo y deja la entrada en su ledger. */
     async aplicarEntradaFondo(entrada) {
       const crudo = await motor.obtener('funds', entrada.fundId);
