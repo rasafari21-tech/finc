@@ -138,7 +138,14 @@ async function sincronizarBanco({ forzar = false } = {}) {
   const antes = estado.get().banco?.pendientes ?? 0;
   syncEnCurso = (async () => {
     try {
+      const conf = await banco.asegurarConfiguracion({ emparejado: true });
+      if (conf.cambiado) pasarela.subirConfig().catch(() => null);
       const r = await pasarela.sincronizar({ forzar });
+      // El mes abierto se rige por el banco: la primera vez se reconstruye solo.
+      if (r.ok) {
+        const re = await banco.asegurarMesDesdeBanco();
+        if (re?.ok) brindar(`Mes rehecho con Nubank desde el ${re.inicio.slice(8, 10)}/${re.inicio.slice(5, 7)}.${re.pendientes ? ` ${re.pendientes} para clasificar.` : ''}`);
+      }
       await refrescar();
       const ahora = estado.get().banco?.pendientes ?? 0;
       if (r.ok && ahora > antes && !estado.get().hoja) await abrirPendiente();
@@ -1366,7 +1373,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-export const VERSION_APP = 'v25';
+export const VERSION_APP = 'v26';
 
 let registroSW = null;
 let recargaPendiente = false;

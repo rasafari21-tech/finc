@@ -332,6 +332,9 @@ export function crearComandos(repo, reloj) {
       const conInicio = { ...nuevo, inicio: fecha };
       await repo.guardarPeriodo(conInicio);
       await repo.agregarEvento({ tipo: 'CICLO_ANTICIPADO', periodId: conInicio.id, detalle: { inicio: fecha, cerrado: abierto.id } });
+      // Un mes que nace con el adelanto ya se construye desde el banco: no
+      // hace falta reconstruirlo.
+      await repo.guardarEstadoBanco({ reconstruidoPeriodo: conInicio.id });
       return { ok: true, periodo: conInicio, cierre: r };
     },
 
