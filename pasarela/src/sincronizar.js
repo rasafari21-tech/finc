@@ -120,7 +120,9 @@ export async function ejecutarCiclo({ almacen, proveedor, cifrar, importarClave,
         const accion = clasificador.clasificar(mov).accion;
         // Los aportes a Caixinha ya no se preguntan: el iPhone deduce a cuál
         // fueron con tus metas (elegirCaixinha). Solo cuenta lo que no tiene regla.
-        if (accion === 'pendiente') porDecidir += 1;
+        // Los rescates se declaran (D17) desde la fecha que diga la app (D18).
+        const rescateADeclarar = accion === 'rescate' && config?.rescatesDesde && mov.localDate >= config.rescatesDesde;
+        if (accion === 'pendiente' || rescateADeclarar) porDecidir += 1;
       }
     }
     cambios.push({

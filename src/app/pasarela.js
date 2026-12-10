@@ -112,7 +112,7 @@ export function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalT
     async subirConfig() {
       const e = await repo.estadoBanco();
       const config = normalizarConfiguracion(e.config ?? configuracionPorDefecto());
-      await pedir('/config', { metodo: 'POST', cuerpo: { config: { ...config, importarDesde: e.importarDesde ?? null } } });
+      await pedir('/config', { metodo: 'POST', cuerpo: { config: { ...config, importarDesde: e.importarDesde ?? null, rescatesDesde: e.rescatesDesde ?? (e.rescatesDesdePeriodo ? null : '0000-01-01') } } });
       return { ok: true };
     },
 

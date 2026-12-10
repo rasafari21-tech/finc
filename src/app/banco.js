@@ -12,15 +12,21 @@
  * desde el inicio del mes en que se emparejó).
  */
 
-import { crearClasificador } from '../dominio/banco/clasificar.js';
+import { crearClasificador, quienEs } from '../dominio/banco/clasificar.js';
 import { registrarRescate, resolverAporte, elegirCaixinha, recordatorio, totalPendiente } from '../dominio/banco/reposiciones.js';
 import { normalizarConfiguracion, configuracionPorDefecto, ISPB_CAIXA } from '../dominio/banco/propios.js';
 import { normalizarTexto, soloDigitos } from '../dominio/predicados.js';
-import { periodoDeFecha, anteriorPeriodo, diaDeFecha } from '../dominio/periodo.js';
+import { periodoDeFecha, anteriorPeriodo, siguientePeriodo, diaDeFecha } from '../dominio/periodo.js';
 import { DIA_ADELANTO_POR_DEFECTO, ORDEN_LLENADO_POR_DEFECTO, metasDe } from '../dominio/ciclo.js';
 import { formatear } from '../dominio/dinero.js';
 import { destinosDe } from '../dominio/destinos.js';
 import { POR_ID as CATEGORIAS } from '../dominio/categorias.js';
+
+/** Versión de la reconstrucción automática del mes: subirla rehace el mes una vez más. */
+export const VERSION_RECONSTRUCCION = 2;
+
+/** Para qué puedes usar un rescate de Caixinha que no vas a reponer (D17). */
+export const USOS_RESCATE = ['ESENCIALES', 'INVERSION', 'RESERVA', 'RECOMPENSAS'];
 
 /** Estados de la bandeja que ya no esperan nada. */
 export const ESTADOS_FINALES = ['contabilizado', 'interno', 'liquidacion', 'rescate', 'reposicion', 'conciliado', 'descartado', 'historico', 'eliminado'];
@@ -112,7 +118,7 @@ export function crearBanco(repo, comandos, reloj) {
   }
 
   function notaDe(mov, extra = '') {
-    const base = (mov.comercio?.nombre || mov.contraparte?.nombre || mov.descripcion || '').trim();
+    const base = (quienEs(mov) || mov.descripcion || '').trim();
     return [base, extra].filter(Boolean).join(' · ').slice(0, 140);
   }
 
@@ -220,10 +226,19 @@ export function crearBanco(repo, comandos, reloj) {
       .map((m) => ({ id: m.id, importeCents: m.importeCents, localDate: m.localDate, bucket: m.bucket ?? null, categoryId: m.categoryId ?? null, destinoId: m.destinoId ?? null, destinoTexto: m.destinoTexto ?? null, nota: m.nota ?? '' }));
   }
 
-  /** Posible duplicado: otro registro con la misma huella que ya entró al libro. */
+  /**
+   * Posible duplicado: otro registro con la misma huella que ya entró al libro.
+   * Solo cuando el banco pudo haber cambiado el id: si uno de los dos estaba
+   * pendiente o el otro desapareció. Dos movimientos confirmados con id
+   * distinto son dos compras reales (dos cafés iguales el mismo día).
+   */
   async function duplicadoDe(reg) {
     const todos = await repo.bancoTodos();
-    return todos.find((o) => o.idExterno !== reg.idExterno && o.mov?.huella === reg.mov.huella && ['contabilizado', 'conciliado', 'eliminado'].includes(o.estado)) ?? null;
+    return todos.find((o) => {
+      if (o.idExterno === reg.idExterno || o.mov?.huella !== reg.mov.huella) return false;
+      if (!['contabilizado', 'conciliado', 'eliminado'].includes(o.estado)) return false;
+      return reg.mov.estado === 'pendiente' || o.mov.estado === 'pendiente' || o.estado === 'eliminado' || o.mov.eliminado;
+    }) ?? null;
   }
 
   async function registrarEnLibro(reg, c, base) {
@@ -312,9 +327,11 @@ export function crearBanco(repo, comandos, reloj) {
         return anotar(reg, c.accion, c.ruleId, { clasificacion: c });
 
       case 'rescate': {
-        const e = await estado();
-        await repo.guardarEstadoBanco({ deudas: registrarRescate(e.deudas, mov) });
-        return anotar(reg, 'rescate', c.ruleId, { clasificacion: c });
+        // D17: cada rescate se declara (reponer o usarlo para algo). Los del
+        // mes en que se activó esto no cuentan (D18).
+        const desdeR = await rescatesDesde();
+        if (!desdeR || mov.localDate < desdeR) return anotar(reg, 'rescate', 'NO_CUENTA_ESTE_MES', { clasificacion: c });
+        return anotar(reg, 'pendiente', 'DECLARAR_RESCATE', { clasificacion: c, opciones: USOS_RESCATE.map((bucket) => ({ bucket })) });
       }
 
       case 'aporte': {
@@ -376,6 +393,23 @@ export function crearBanco(repo, comandos, reloj) {
     }
   }
 
+  /**
+   * Desde qué fecha cuentan los rescates de Caixinha. Al activar esto se fija
+   * el periodo siguiente (D18: «este mes no lo contamos»); la fecha exacta es
+   * el inicio de ese periodo cuando se abre. Sin nada fijado, cuentan todos.
+   * @returns {Promise<string|null>} YYYY-MM-DD, o null si aún no cuentan
+   */
+  async function rescatesDesde() {
+    const e = await repo.estadoBanco();
+    if (e.rescatesDesde) return e.rescatesDesde;
+    if (!e.rescatesDesdePeriodo) return '0000-01-01';
+    const abierto = await comandos.periodoActual();
+    if (abierto.id < e.rescatesDesdePeriodo) return null;
+    const fecha = abierto.inicio ?? `${abierto.id}-01`;
+    await repo.guardarEstadoBanco({ rescatesDesde: fecha });
+    return fecha;
+  }
+
   /** Procesa lo nuevo de la bandeja, en orden de llegada. */
   async function procesar() {
     const cl = await clasificador();
@@ -385,7 +419,9 @@ export function crearBanco(repo, comandos, reloj) {
     const sinCaixinha = (await repo.bancoPorEstado('pendiente')).filter((r) => r.motivo === 'ELEGIR_CAIXINHA' && r.decididoPor !== 'usuario');
     sinCaixinha.sort((a, b) => (a.mov.localDate < b.mov.localDate ? -1 : a.mov.localDate > b.mov.localDate ? 1 : 0));
     // Por fecha: la Caixinha de un aporte depende de lo que ya se llenó antes.
-    const porFecha = (a, b) => (a.mov.localDate < b.mov.localDate ? -1 : a.mov.localDate > b.mov.localDate ? 1 : (a.seq ?? 0) - (b.seq ?? 0));
+    // El mismo día, primero lo que entra: el dinero llega y después se guarda o se gasta.
+    const entra = (r) => (r.mov.sentido === 'credito' ? 0 : 1);
+    const porFecha = (a, b) => (a.mov.localDate < b.mov.localDate ? -1 : a.mov.localDate > b.mov.localDate ? 1 : entra(a) - entra(b) || (a.seq ?? 0) - (b.seq ?? 0));
     const nuevos = [...sinCaixinha, ...(await repo.bancoPorEstado('nuevo')).sort(porFecha)];
     const resumen = {};
     for (const reg of nuevos) {
@@ -505,6 +541,33 @@ export function crearBanco(repo, comandos, reloj) {
         hecho = anotar({ ...(tras ?? reg), movementId: r.movimiento.id, editadoManual: false }, 'contabilizado', 'BANCO_APLICADO_POR_USUARIO', { decididoPor: 'usuario' });
       } else {
         hecho = anotar(reg, 'nuevo', 'REPROCESAR');
+      }
+    } else if (d.accion === 'rescate') {
+      // D17: «lo repondré» abre la deuda; «lo uso para…» suma ese dinero al
+      // techo elegido (sale de tus ahorros, no es un ingreso de fuera).
+      if (d.reponer) {
+        const e = await estado();
+        await repo.guardarEstadoBanco({ deudas: registrarRescate(e.deudas, mov) });
+        hecho = anotar(reg, 'rescate', 'REPONER', { decididoPor: 'usuario' });
+      } else if (USOS_RESCATE.includes(d.uso)) {
+        const donde = await ubicacion(mov);
+        const r = await comandos.registrarIngreso({
+          importeCents: mov.importeCents,
+          categoryId: 'otro-ingreso',
+          buckets: [d.uso],
+          fueraDeMeta: true,
+          ts: donde.ts,
+          localDate: donde.localDate,
+          periodId: donde.periodId,
+          nota: ['Rescate de Caixinha', donde.nota].filter(Boolean).join(' · '),
+          origen: 'nubank',
+          externalRef: reg.idExterno,
+          fechaReal: donde.fechaReal,
+        });
+        if (!r.ok) return { ok: false, ...r };
+        hecho = anotar(reg, 'contabilizado', 'RESCATE_USADO', { movementId: r.movimiento.id, decididoPor: 'usuario', uso: d.uso });
+      } else {
+        return { ok: false, codigo: 'USO_INVALIDO' };
       }
     } else if (d.accion === 'interno' || d.accion === 'liquidacion' || d.accion === 'descartar') {
       hecho = anotar(reg, d.accion === 'descartar' ? 'descartado' : d.accion, 'DECIDIDO_POR_USUARIO', { decididoPor: 'usuario' });
@@ -713,7 +776,7 @@ export function crearBanco(repo, comandos, reloj) {
       await repo.guardarBanco({
         ...r, estado: 'nuevo', movementId: null, motivo: 'RECONSTRUCCION', decididoPor: null, editadoManual: false,
         candidatos: null, candidatosInfo: null, ignorarManual: false, manualesDescartados: [], revisadoManual: false,
-        veredicto: null, requiere: null, opciones: null, restoCents: null, reposicionCents: null, clasificacion: null,
+        veredicto: null, requiere: null, opciones: null, restoCents: null, reposicionCents: null, clasificacion: null, caixinha: null, uso: null,
       });
     }
 
@@ -727,7 +790,7 @@ export function crearBanco(repo, comandos, reloj) {
     // Solo cuenta como hecha si había datos del banco con los que rehacer el mes:
     // una reconstrucción sin datos (p. ej. la pasarela aún no importaba) se repite.
     const conDatos = (await repo.bancoTodos()).length > 0;
-    await repo.guardarEstadoBanco({ deudas, importarDesde: inicio, ...(conCiclo && conDatos ? { reconstruidoPeriodo: abierto.id, reconstruidoConDatos: true } : { reconstruidoPeriodo: null }) });
+    await repo.guardarEstadoBanco({ deudas, importarDesde: inicio, ...(conCiclo && conDatos ? { reconstruidoPeriodo: abierto.id, reconstruidoConDatos: true, reconstruccionVersion: VERSION_RECONSTRUCCION } : { reconstruidoPeriodo: null }) });
 
     const resumen = await procesar();
     await repo.agregarEvento({ tipo: 'MES_RECONSTRUIDO', periodId: abierto.id, detalle: { quitados, inicio } });
@@ -752,6 +815,12 @@ export function crearBanco(repo, comandos, reloj) {
     }
     const tras = await repo.ajustes();
     const e = await estado();
+    // D18: los rescates del mes en curso no cuentan; desde el siguiente, se declaran.
+    if (!e.rescatesDesdePeriodo) {
+      await repo.guardarEstadoBanco({ rescatesDesdePeriodo: siguientePeriodo((await comandos.periodoActual()).id) });
+      cambiado = true;
+    }
+    if (!e.rescatesDesde && (await rescatesDesde())) cambiado = true;
     if (tras?.ciclo?.activo && !(e.config.adelanto?.bancos ?? []).length) {
       await config.fijarAdelanto([ISPB_CAIXA]);
       cambiado = true;
@@ -770,7 +839,7 @@ export function crearBanco(repo, comandos, reloj) {
     const abierto = await comandos.periodoActual();
     const e = await repo.estadoBanco();
     // Hecha y con datos: no se repite. Sin datos en la bandeja, esperar.
-    if (e.reconstruidoPeriodo === abierto.id && e.reconstruidoConDatos) return null;
+    if (e.reconstruidoPeriodo === abierto.id && e.reconstruidoConDatos && (e.reconstruccionVersion ?? 1) >= VERSION_RECONSTRUCCION) return null;
     if (!(await repo.bancoTodos()).length) return null;
     return reconstruirMes();
   }
@@ -789,5 +858,5 @@ export function crearBanco(repo, comandos, reloj) {
     return copia ? { ts: copia.ts, periodId: copia.periodId } : null;
   }
 
-  return { recibir, procesar, pendientes, resolver, resumen, estado, importarDesde, config, reconstruirMes, deshacerReconstruccion, hayCopiaReconstruccion, asegurarConfiguracion, asegurarMesDesdeBanco };
+  return { recibir, procesar, pendientes, resolver, resumen, estado, importarDesde, rescatesDesde, config, reconstruirMes, deshacerReconstruccion, hayCopiaReconstruccion, asegurarConfiguracion, asegurarMesDesdeBanco };
 }
