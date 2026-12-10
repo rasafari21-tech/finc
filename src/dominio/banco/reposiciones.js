@@ -122,7 +122,8 @@ export function resolverAporte({ aporte, deudas, manuales = [], destinosCaixinha
  *   1. COMPLETA_META   el importe es justo lo que le falta a una meta.
  *   2. IMPORTE_DE_META el importe es justo una meta entera (135 = Reserva…).
  *   3. FALTA_EN_META   la primera meta, en tu orden de llenado, que aún no
- *                      está completa y en la que cabe entero.
+ *                      está completa (lo que no quepa en su techo sale de
+ *                      Esenciales, D19).
  *   4. CABE_EN_TECHO   el primer techo, en ese orden, con margen para él.
  *
  * Si ninguna regla da exactamente una Caixinha, devuelve null y FINC pregunta.
@@ -151,7 +152,7 @@ export function elegirCaixinha({ importeCents, destinos, metas = {}, enviado = {
   return (
     solo(unicos.filter((d) => falta(d) > 0 && falta(d) === importeCents), 'COMPLETA_META') ??
     solo(unicos.filter((d) => meta(d) > 0 && meta(d) === importeCents), 'IMPORTE_DE_META') ??
-    primero(enOrden.filter((d) => falta(d) >= importeCents && cabe(d)), 'FALTA_EN_META') ??
+    primero(enOrden.filter((d) => falta(d) > 0), 'FALTA_EN_META') ??
     primero(enOrden.filter(cabe), 'CABE_EN_TECHO')
   );
 }

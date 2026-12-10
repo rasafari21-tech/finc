@@ -101,14 +101,15 @@ test('recibir y procesar dos veces lo mismo no duplica el efecto', async () => {
   assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(50));
 });
 
-test('Pix recibido de un tercero: ingreso informal a Inversión y Reserva (D5)', async () => {
+test('Pix recibido de un tercero: ingreso informal a Esenciales y Reserva (D5, D19)', async () => {
   const { comandos, importar } = await montar();
   const antes = await comandos.periodoActual();
   await importar(pixRecibido({ importeCents: u(100) }));
   const despues = await comandos.periodoActual();
   assert.equal(despues.ingresoTotal - antes.ingresoTotal, u(100));
-  assert.equal(despues.techos.INVERSION - antes.techos.INVERSION, u(50));
+  assert.equal(despues.techos.ESENCIALES - antes.techos.ESENCIALES, u(50));
   assert.equal(despues.techos.RESERVA - antes.techos.RESERVA, u(50));
+  assert.equal(despues.techos.INVERSION, antes.techos.INVERSION);
 });
 
 test('transferencia a una cuenta habilitada: interna, el libro no cambia (D9)', async () => {
@@ -257,14 +258,41 @@ test('aporte que completa lo que falta: Reserva llena, el siguiente va a Inversi
   assert.equal(p.totales.INVERSION, u(40));
 });
 
-test('aporte que no cabe en ninguna Caixinha: FINC pregunta', async () => {
-  const { banco, comandos, importar } = await montar();
+test('aporte sin metas ni margen en ningún techo: FINC pregunta', async () => {
+  const { banco, comandos, importar } = await montar({ ingreso: 0 });
   const a = aporte(5000);
   await importar(a);
   const [p] = await banco.pendientes();
   assert.equal(p.motivo, 'ELEGIR_CAIXINHA');
   assert.deepEqual(p.opciones.map((o) => `${o.bucket}/${o.destinoId}`), ['INVERSION/cachinha', 'RESERVA/cachinha', 'RECOMPENSAS/plan-hotel']);
   assert.equal((await comandos.periodoActual()).totales.RESERVA, 0);
+});
+
+test('D19: un aporte que supera lo disponible en su Caixinha toma lo que falta de Esenciales', async () => {
+  const { comandos, repo, importar } = await montar();
+  // Reserva: techo 300 (15 % de 2000), meta 300. Un aporte de 350 → 50 de Esenciales.
+  const antes = await comandos.periodoActual();
+  const a = aporte(350);
+  await importar(a);
+  const p = await comandos.periodoActual();
+  assert.equal((await repo.bancoRegistro(a.idExterno)).caixinha.bucket, 'RESERVA');
+  assert.equal(p.totales.RESERVA, u(350));
+  assert.equal(p.techos.RESERVA - antes.techos.RESERVA, u(50));
+  assert.equal(antes.techos.ESENCIALES - p.techos.ESENCIALES, u(50));
+  assert.equal(p.techos.RESERVA - p.totales.RESERVA, 0, 'Reserva queda completa, sin rojo');
+});
+
+test('D19: ingresos de 100 o más son ingreso base (llenan metas); menos de 100, informal', async () => {
+  const { comandos, importar } = await montar({ ingreso: 0 });
+  await comandos.configurarCiclo({ activo: true, metaCents: u(900) });
+  const antes = await comandos.periodoActual();
+  await importar(pixRecibido({ importeCents: u(100) }));
+  let p = await comandos.periodoActual();
+  assert.equal(p.techos.RESERVA - antes.techos.RESERVA, u(100), 'base: primero Reserva');
+  await importar(pixRecibido({ importeCents: u(40) }));
+  const q = await comandos.periodoActual();
+  assert.equal(q.techos.ESENCIALES - p.techos.ESENCIALES, u(20));
+  assert.equal(q.techos.RESERVA - p.techos.RESERVA, u(20));
 });
 
 test('aporte que repone en parte: solo el resto va a una Caixinha', async () => {
@@ -294,16 +322,18 @@ test('rescate «lo uso para Reserva»: suma ese dinero al techo de Reserva sin a
   assert.equal((await repo.bancoRegistro(r.idExterno)).estado, 'contabilizado');
 });
 
-test('D18: los rescates del mes en que se activa no cuentan; los del mes siguiente se declaran', async () => {
+test('D18/D19: los rescates de este mes van solos a Esenciales; los del mes siguiente se declaran', async () => {
   const { banco, comandos, repo, importar } = await montar();
   await banco.asegurarConfiguracion({ emparejado: true });
   const e = await repo.estadoBanco();
   assert.equal(e.rescatesDesdePeriodo, '2027-01');
   const r = rescate(50, { localDate: '2026-12-04' });
+  const antesE = (await comandos.periodoActual()).techos.ESENCIALES;
   await importar(r);
-  assert.equal((await repo.bancoRegistro(r.idExterno)).motivo, 'NO_CUENTA_ESTE_MES');
+  assert.equal((await repo.bancoRegistro(r.idExterno)).motivo, 'RESCATE_ESTE_MES_A_ESENCIALES');
   assert.equal((await banco.pendientes()).length, 0);
   assert.equal((await banco.resumen()).deudaCents, 0);
+  assert.equal((await comandos.periodoActual()).techos.ESENCIALES - antesE, u(50));
   // Un mes después (otro periodo abierto), cuenta y se pregunta.
   await repo.guardarEstadoBanco({ rescatesDesdePeriodo: (await comandos.periodoActual()).id });
   const r2 = rescate(20, { localDate: '2026-12-08' });
@@ -331,13 +361,13 @@ test('Pix a una persona sin nombre en Pluggy: se pregunta y la nota lleva el nom
   assert.equal(quienEs(pend.mov), 'Daimy Pom');
 });
 
-test('la reconstrucción automática v2 se ejecuta una sola vez', async () => {
+test('la reconstrucción automática v3 se ejecuta una sola vez', async () => {
   const { banco, repo, comandos, importar } = await montar();
   await comandos.configurarCiclo({ activo: true });
   await importar(supermercado());
   await repo.guardarEstadoBanco({ reconstruidoPeriodo: (await comandos.periodoActual()).id, reconstruidoConDatos: true });
   assert.ok(await banco.asegurarMesDesdeBanco()); // versión 1 guardada → rehace
-  assert.equal((await repo.estadoBanco()).reconstruccionVersion, 2);
+  assert.equal((await repo.estadoBanco()).reconstruccionVersion, 3);
   assert.equal(await banco.asegurarMesDesdeBanco(), null);
 });
 
@@ -538,7 +568,7 @@ test('Ajustes: habilitar una cuenta propia cambia la clasificación de lo que ll
 });
 
 test('Ajustes: quitar Plan de hotel de Caixinha lo saca de las opciones del aporte', async () => {
-  const { banco, importar } = await montar();
+  const { banco, importar } = await montar({ ingreso: 0 });
   await banco.config.alternarCaixinha('RECOMPENSAS', 'plan-hotel');
   await importar(aporte(5000));
   const [p] = await banco.pendientes();

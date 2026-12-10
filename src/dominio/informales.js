@@ -19,7 +19,7 @@ import { repartirRedondo } from './redondeo.js';
 import { sumar } from './dinero.js';
 
 /** Lo que viene marcado al abrir el modo ingreso. */
-export const SELECCION_POR_DEFECTO = [INVERSION, RESERVA];
+export const SELECCION_POR_DEFECTO = [ESENCIALES, RESERVA];
 
 /**
  * Reparte 10.000 puntos basicos en partes iguales entre los techos marcados.

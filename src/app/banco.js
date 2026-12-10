@@ -23,7 +23,10 @@ import { destinosDe } from '../dominio/destinos.js';
 import { POR_ID as CATEGORIAS } from '../dominio/categorias.js';
 
 /** Versión de la reconstrucción automática del mes: subirla rehace el mes una vez más. */
-export const VERSION_RECONSTRUCCION = 2;
+export const VERSION_RECONSTRUCCION = 3;
+
+/** D19: un ingreso desde este importe es parte del ingreso base (llena metas); por debajo, informal. */
+export const UMBRAL_INGRESO_BASE = 10_000;
 
 /** Para qué puedes usar un rescate de Caixinha que no vas a reponer (D17). */
 export const USOS_RESCATE = ['ESENCIALES', 'INVERSION', 'RESERVA', 'RECOMPENSAS'];
@@ -268,8 +271,10 @@ export function crearBanco(repo, comandos, reloj) {
       });
     }
 
-    // ingreso o reembolso: ingreso informal con la selección por defecto (D5, D7)
-    const r = await comandos.registrarIngreso({ ...comun, categoryId: c.categoryId ?? 'otro-ingreso' });
+    // D19: 100 o más es ingreso base (llena las metas del mes); menos de 100 y
+    // los reembolsos son informales (Esenciales y Reserva por defecto).
+    const fueraDeMeta = c.accion === 'reembolso' || mov.importeCents < UMBRAL_INGRESO_BASE;
+    const r = await comandos.registrarIngreso({ ...comun, categoryId: c.categoryId ?? 'otro-ingreso', fueraDeMeta });
     if (r.ok) return anotar(reg, 'contabilizado', c.ruleId, { movementId: r.movimiento.id, clasificacion: c });
     return anotar(reg, 'pendiente', 'INGRESO_RECHAZADO', { clasificacion: c });
   }
@@ -295,6 +300,7 @@ export function crearBanco(repo, comandos, reloj) {
     if (!eleccion) return null;
 
     const donde = await ubicacion(mov);
+    const libre = Math.max(0, margenes[eleccion.bucket] ?? 0);
     const r = await comandos.registrarGasto({
       importeCents: restoCents,
       bucket: eleccion.bucket,
@@ -307,7 +313,35 @@ export function crearBanco(repo, comandos, reloj) {
       externalRef: reg.idExterno,
       fechaReal: donde.fechaReal,
     });
-    return r.ok ? { ...eleccion, movementId: r.movimiento.id } : null;
+    if (!r.ok) return null;
+    await deEsenciales(r.movimiento.id, eleccion.bucket, restoCents - libre);
+    return { ...eleccion, movementId: r.movimiento.id };
+  }
+
+  /** D19: lo que una Caixinha recibe por encima de su techo sale de Esenciales. */
+  async function deEsenciales(movementId, bucket, centavos) {
+    if (centavos > 0 && bucket !== 'ESENCIALES') await comandos.trasladarTecho({ movementId, desde: 'ESENCIALES', hacia: bucket, centavos });
+  }
+
+  /** D17/D18: un rescate que no se repone suma su dinero al techo elegido. */
+  async function usarRescate(reg, uso, motivo, extra = {}) {
+    const mov = reg.mov;
+    const donde = await ubicacion(mov);
+    const r = await comandos.registrarIngreso({
+      importeCents: mov.importeCents,
+      categoryId: 'otro-ingreso',
+      buckets: [uso],
+      fueraDeMeta: true,
+      ts: donde.ts,
+      localDate: donde.localDate,
+      periodId: donde.periodId,
+      nota: ['Rescate de Caixinha', donde.nota].filter(Boolean).join(' · '),
+      origen: 'nubank',
+      externalRef: reg.idExterno,
+      fechaReal: donde.fechaReal,
+    });
+    if (!r.ok) return { error: r };
+    return { hecho: anotar(reg, 'contabilizado', motivo, { movementId: r.movimiento.id, uso, ...extra }) };
   }
 
   async function procesarUno(reg, cl, desde) {
@@ -330,7 +364,11 @@ export function crearBanco(repo, comandos, reloj) {
         // D17: cada rescate se declara (reponer o usarlo para algo). Los del
         // mes en que se activó esto no cuentan (D18).
         const desdeR = await rescatesDesde();
-        if (!desdeR || mov.localDate < desdeR) return anotar(reg, 'rescate', 'NO_CUENTA_ESTE_MES', { clasificacion: c });
+        if (!desdeR || mov.localDate < desdeR) {
+          // Este mes no se pregunta: ese dinero volvió a la cuenta y se gastó (D19).
+          const u = await usarRescate(reg, 'ESENCIALES', 'RESCATE_ESTE_MES_A_ESENCIALES', { clasificacion: c });
+          return u.hecho ?? anotar(reg, 'pendiente', 'DECLARAR_RESCATE', { clasificacion: c, opciones: USOS_RESCATE.map((bucket) => ({ bucket })) });
+        }
         return anotar(reg, 'pendiente', 'DECLARAR_RESCATE', { clasificacion: c, opciones: USOS_RESCATE.map((bucket) => ({ bucket })) });
       }
 
@@ -550,22 +588,9 @@ export function crearBanco(repo, comandos, reloj) {
         await repo.guardarEstadoBanco({ deudas: registrarRescate(e.deudas, mov) });
         hecho = anotar(reg, 'rescate', 'REPONER', { decididoPor: 'usuario' });
       } else if (USOS_RESCATE.includes(d.uso)) {
-        const donde = await ubicacion(mov);
-        const r = await comandos.registrarIngreso({
-          importeCents: mov.importeCents,
-          categoryId: 'otro-ingreso',
-          buckets: [d.uso],
-          fueraDeMeta: true,
-          ts: donde.ts,
-          localDate: donde.localDate,
-          periodId: donde.periodId,
-          nota: ['Rescate de Caixinha', donde.nota].filter(Boolean).join(' · '),
-          origen: 'nubank',
-          externalRef: reg.idExterno,
-          fechaReal: donde.fechaReal,
-        });
-        if (!r.ok) return { ok: false, ...r };
-        hecho = anotar(reg, 'contabilizado', 'RESCATE_USADO', { movementId: r.movimiento.id, decididoPor: 'usuario', uso: d.uso });
+        const u = await usarRescate(reg, d.uso, 'RESCATE_USADO', { decididoPor: 'usuario' });
+        if (u.error) return { ok: false, ...u.error };
+        hecho = u.hecho;
       } else {
         return { ok: false, codigo: 'USO_INVALIDO' };
       }
@@ -576,6 +601,8 @@ export function crearBanco(repo, comandos, reloj) {
     } else if (d.accion === 'gasto' || d.accion === 'caixinha') {
       const donde = await ubicacion(mov);
       const importe = d.accion === 'caixinha' && reg.restoCents ? reg.restoCents : mov.importeCents;
+      const antes = await comandos.periodoActual();
+      const libre = Math.max(0, (antes.techos?.[d.bucket] ?? 0) - (antes.totales?.[d.bucket] ?? 0));
       const datos = d.destinoTexto
         ? { categoryId: d.categoryId ?? null, destinoId: d.destinoId ?? null, destinoTexto: d.destinoTexto }
         : await conDestino(d.bucket, { categoryId: d.categoryId ?? null, destinoId: d.destinoId ?? null }, mov);
@@ -597,6 +624,7 @@ export function crearBanco(repo, comandos, reloj) {
         tags: d.tags,
       });
       if (!r.ok) return { ok: false, ...r };
+      if (d.accion === 'caixinha') await deEsenciales(r.movimiento.id, d.bucket, importe - libre);
       hecho = anotar(reg, 'contabilizado', 'DECIDIDO_POR_USUARIO', { movementId: r.movimiento.id, decididoPor: 'usuario' });
     } else if (d.accion === 'ingreso') {
       const donde = await ubicacion(mov);

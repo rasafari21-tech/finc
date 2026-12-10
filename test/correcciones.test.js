@@ -138,13 +138,13 @@ test('corregir un ingreso rehace su reparto', async () => {
   const antes = (await comandos.periodoActual()).techos;
 
   const ing = await comandos.registrarIngreso({ importeCents: u(40) });
-  assert.equal(ing.reparto[INVERSION], u(20));
+  assert.equal(ing.reparto[ESENCIALES], u(20));
 
   const r = await comandos.editarMovimiento(ing.movimiento.id, { importeCents: u(80) });
   assert.equal(r.ok, true);
 
   const p = await comandos.periodoActual();
-  assert.equal(p.techos[INVERSION], antes[INVERSION] + u(40), 'el techo refleja el importe corregido');
+  assert.equal(p.techos[ESENCIALES], antes[ESENCIALES] + u(40), 'el techo refleja el importe corregido');
   assert.equal(p.ingresoTotal, u(1_000) + u(80));
 });
 

@@ -169,12 +169,12 @@ test('informal · R$20 se reparten mitad y mitad sin preguntar', async () => {
 
   const r = await comandos.registrarIngreso({ importeCents: u(20) });
   assert.equal(r.ok, true);
-  assert.equal(r.reparto[INVERSION], u(10));
+  assert.equal(r.reparto[ESENCIALES], u(10));
   assert.equal(r.reparto[RESERVA], u(10));
-  assert.equal(r.reparto[ESENCIALES], 0);
+  assert.equal(r.reparto[INVERSION], 0);
 
   const p = await comandos.periodoActual();
-  assert.equal(p.techos[INVERSION], u(375) + u(10), 'el techo crece con el ingreso');
+  assert.equal(p.techos[ESENCIALES], u(750) + u(10), 'el techo crece con el ingreso');
   assert.equal(p.ingresoTotal, u(1_500) + u(20));
 });
 
@@ -183,7 +183,7 @@ test('informal · R$70 sin tocar nada va mitad y mitad, sin preguntar', async ()
 
   const r = await comandos.registrarIngreso({ importeCents: u(70) });
   assert.equal(r.ok, true, 'ya no hay umbral ni hoja de preguntas');
-  assert.equal(r.reparto[INVERSION], u(35));
+  assert.equal(r.reparto[ESENCIALES], u(35));
   assert.equal(r.reparto[RESERVA], u(35));
 
   const movs = await repo.movimientos({ periodId: (await comandos.periodoActual()).id });
@@ -249,7 +249,7 @@ test('informal · manda lo que marques, aunque otro techo esté en rojo', async 
   // Esenciales tiene techo 500; se gastan 530
   await gastarEnTramos(comandos, reloj, { bucket: ESENCIALES, categoryId: 'mercado', total: u(530), tramos: 6 });
 
-  const porDefecto = await comandos.registrarIngreso({ importeCents: u(20) });
+  const porDefecto = await comandos.registrarIngreso({ importeCents: u(20), buckets: [INVERSION, RESERVA] });
   assert.equal(porDefecto.reparto[ESENCIALES], 0, 'si no lo marcas, no va ahí');
   assert.equal(porDefecto.reparto[INVERSION], u(10));
 

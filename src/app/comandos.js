@@ -334,7 +334,7 @@ export function crearComandos(repo, reloj) {
       await repo.agregarEvento({ tipo: 'CICLO_ANTICIPADO', periodId: conInicio.id, detalle: { inicio: fecha, cerrado: abierto.id } });
       // Un mes que nace con el adelanto ya se construye desde el banco: no
       // hace falta reconstruirlo.
-      await repo.guardarEstadoBanco({ reconstruidoPeriodo: conInicio.id, reconstruidoConDatos: true, reconstruccionVersion: 2 });
+      await repo.guardarEstadoBanco({ reconstruidoPeriodo: conInicio.id, reconstruidoConDatos: true, reconstruccionVersion: 3 }); // = VERSION_RECONSTRUCCION de banco.js
       return { ok: true, periodo: conInicio, cierre: r };
     },
 
@@ -520,6 +520,26 @@ export function crearComandos(repo, reloj) {
       const total = ceros();
       for (const b of ORDEN) total[b] = deMeta[b] + reparto.partes[b];
       return { ok: true, movimiento: mov, reparto: total, deMeta, detalleReparto: reparto, periodo: actualizado };
+    },
+
+    /**
+     * Mueve techo de un bucket a otro, ligado a un movimiento (al anularlo,
+     * se va con él). Lo usa el aporte a Caixinha que supera lo disponible en
+     * su techo: lo de más sale de Esenciales (D19).
+     */
+    async trasladarTecho({ movementId, desde, hacia, centavos }) {
+      if (!(centavos > 0) || desde === hacia) return { ok: true, centavos: 0 };
+      const periodo = await comandos.periodoActual();
+      const techos = { ...periodo.techos, [desde]: (periodo.techos[desde] ?? 0) - centavos, [hacia]: (periodo.techos[hacia] ?? 0) + centavos };
+      await repo.agregarAsignaciones({
+        asignaciones: [
+          { movementId, bucket: desde, centavos: -centavos, motivo: 'traslado' },
+          { movementId, bucket: hacia, centavos, motivo: 'traslado' },
+        ],
+        periodo: { ...periodo, techos },
+        evento: { tipo: 'TECHO_TRASLADADO', periodId: periodo.id, detalle: { desde, hacia, centavos } },
+      });
+      return { ok: true, centavos };
     },
 
     // --- corregir lo ya registrado --------------------------------------
