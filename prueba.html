@@ -1905,7 +1905,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-const VERSION_APP = 'v33';
+const VERSION_APP = 'v34';
 
 let registroSW = null;
 let recargaPendiente = false;
@@ -4821,7 +4821,15 @@ function crearBanco(repo, comandos, reloj) {
         await repo.guardarEstadoBanco({ deudas: r.deudas });
         const extra = { clasificacion: c, reposicionCents: r.reposicionCents, restoCents: r.restoCents };
         if (r.resultado.tipo === 'reposicion') return anotar(reg, 'reposicion', c.ruleId, extra);
-        if (r.resultado.tipo === 'enlazar') return anotar(reg, 'conciliado', 'ENLAZADO_CON_MANUAL', { ...extra, movementId: r.resultado.movementId });
+        if (r.resultado.tipo === 'enlazar') {
+          // Lo apuntaste tú: si esa Caixinha quedó por encima de su techo, lo
+          // de más sale de Esenciales (D19), igual que un aporte automático.
+          const p = await comandos.periodoActual();
+          const b = r.resultado.bucket;
+          const deMas = Math.min(r.restoCents, Math.max(0, (p.totales?.[b] ?? 0) - (p.techos?.[b] ?? 0)));
+          await deEsenciales(r.resultado.movementId, b, deMas);
+          return anotar(reg, 'conciliado', 'ENLAZADO_CON_MANUAL', { ...extra, movementId: r.resultado.movementId });
+        }
         if (r.resultado.motivo === 'ELEGIR_CAIXINHA') {
           const auto = await aporteAutomatico(reg, r.restoCents, e.config.caixinha.destinos);
           if (auto) return anotar(reg, 'contabilizado', `CAIXINHA_${auto.regla}`, { ...extra, movementId: auto.movementId, caixinha: { bucket: auto.bucket, destinoId: auto.destinoId, regla: auto.regla } });

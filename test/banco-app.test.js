@@ -664,3 +664,18 @@ test('D21: Esenciales «libres» queda exactamente en el saldo real de la cuenta
   // Los demás techos no se tocan.
   assert.equal(p.techos.INVERSION, u(500));
 });
+
+test('D22: aporte apuntado a mano en Inversión con la meta ya llena: al confirmarlo Nubank, sale de Esenciales y no queda en rojo', async () => {
+  const { comandos, repo, importar } = await montar();
+  // Inversión: techo 500 (25 % de 2000). Se llena entera.
+  await comandos.registrarGasto({ bucket: 'INVERSION', destinoId: 'cachinha', importeCents: u(500), ts: Date.parse('2026-12-03T12:00:00Z') });
+  const manual = await comandos.registrarGasto({ bucket: 'INVERSION', destinoId: 'cachinha', importeCents: u(76), ts: Date.parse('2026-12-04T12:00:00Z'), confirmado: true });
+  assert.equal(manual.ok, true);
+  const antes = await comandos.periodoActual();
+  const a = aporte(76, { localDate: '2026-12-04' });
+  await importar(a);
+  assert.equal((await repo.bancoRegistro(a.idExterno)).estado, 'conciliado');
+  const p = await comandos.periodoActual();
+  assert.equal(p.techos.INVERSION - p.totales.INVERSION, 0, 'Inversión completa, sin rojo');
+  assert.equal(antes.techos.ESENCIALES - p.techos.ESENCIALES, u(76));
+});
