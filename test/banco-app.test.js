@@ -679,3 +679,66 @@ test('D22: aporte apuntado a mano en Inversión con la meta ya llena: al confirm
   assert.equal(p.techos.INVERSION - p.totales.INVERSION, 0, 'Inversión completa, sin rojo');
   assert.equal(antes.techos.ESENCIALES - p.techos.ESENCIALES, u(76));
 });
+
+// =========================================================================
+// Revisión de código (diciembre)
+// =========================================================================
+
+test('un movimiento que el banco dejó de devolver y vuelve: entra otra vez en el libro', async () => {
+  const { banco, comandos, importar } = await montar();
+  const m = supermercado();
+  await importar(m);
+  await banco.recibir([{ seq: 2, idExterno: m.idExterno, eliminado: true, mov: null }]);
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, 0);
+  await banco.recibir([{ seq: 3, idExterno: m.idExterno, eliminado: false, mov: m }]);
+  await banco.procesar();
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(50));
+});
+
+test('deshacer la reconstrucción no se rehace sola en la sincronización siguiente', async () => {
+  const { banco, comandos, repo, importar } = await montar();
+  await comandos.configurarCiclo({ activo: true });
+  await importar(supermercado());
+  await repo.guardarEstadoBanco({ reconstruidoPeriodo: null });
+  assert.ok(await banco.asegurarMesDesdeBanco());
+  assert.equal((await banco.deshacerReconstruccion()).ok, true);
+  assert.equal(await banco.asegurarMesDesdeBanco(), null);
+});
+
+test('dos procesar a la vez no apuntan el mismo movimiento dos veces', async () => {
+  const { banco, comandos } = await montar();
+  await banco.recibir([entrada(supermercado(), 1)]);
+  await Promise.all([banco.procesar(), banco.procesar(), banco.procesar()]);
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(50));
+});
+
+test('sin token (tras restaurar una copia) Ajustes no dice «emparejado»', async () => {
+  const { banco, repo } = await montar();
+  await repo.guardarEstadoBanco({ pasarela: { url: 'https://p.ejemplo', token: null } });
+  const r = await banco.resumen();
+  assert.equal(r.emparejado, false);
+  assert.equal(r.pasarelaUrl, 'https://p.ejemplo');
+});
+
+test('la dirección y el token de la pasarela quedan sin sellar para el Service Worker', async () => {
+  const { repo } = await montar();
+  await repo.guardarEstadoBanco({ pasarela: { url: 'https://p.ejemplo', token: 'tok' } });
+  assert.deepEqual(await repo.motor.obtener('settings', 'pasarelaSw'), { key: 'pasarelaSw', url: 'https://p.ejemplo', token: 'tok' });
+  await repo.guardarEstadoBanco({ pasarela: { url: 'https://p.ejemplo', token: null } });
+  assert.equal(await repo.motor.obtener('settings', 'pasarelaSw'), null);
+});
+
+test('enlace con un apunte manual: editarlo mantiene el enlace; borrarlo devuelve el del banco a la bandeja', async () => {
+  const { banco, comandos, repo, importar } = await montar();
+  const manual = await comandos.registrarGasto({ bucket: 'ESENCIALES', categoryId: 'mercado', importeCents: u(50), ts: Date.parse('2026-12-04T10:00:00Z') });
+  const m = supermercado();
+  await importar(m);
+  await banco.resolver(m.idExterno, { accion: 'es-el-mismo', movementId: manual.movimiento.id });
+  const editado = await comandos.editarMovimiento(manual.movimiento.id, { nota: 'super' });
+  assert.equal(editado.ok, true);
+  assert.equal((await repo.bancoRegistro(m.idExterno)).movementId, editado.movimiento.id);
+  await comandos.anularMovimiento(editado.movimiento.id);
+  assert.equal((await repo.bancoRegistro(m.idExterno)).estado, 'nuevo');
+  await banco.procesar();
+  assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(50));
+});

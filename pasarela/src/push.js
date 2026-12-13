@@ -78,6 +78,7 @@ export function decidirAvisos({ conexion = {}, resultado = {}, seguimiento = {},
     acumDia: { nuevos: 0, porDecidir: 0, ...(seguimiento.acumDia ?? {}) },
     acumSemana: { nuevos: 0, porDecidir: 0, ...(seguimiento.acumSemana ?? {}) },
     ultimos: { ...(seguimiento.ultimos ?? {}) },
+    caducaAvisada: seguimiento.caducaAvisada ?? null,
   };
   const avisos = [];
   const hace = (tipo) => ahora - (seg.ultimos[tipo] ?? 0);
@@ -102,6 +103,12 @@ export function decidirAvisos({ conexion = {}, resultado = {}, seguimiento = {},
   if (conexion.estado === 'REQUIERE_AUTORIZACION' && hace('REAUTORIZAR') >= DIA_MS) {
     marcar({ tipo: 'REAUTORIZAR', errorCodigo: conexion.errorCodigo ?? null });
   } else if (conexion.consentimientoCaduca) {
+    // Los avisos 30/7/1 son de UNA fecha de caducidad: si renuevas el
+    // consentimiento (fecha nueva), se vuelven a poder dar.
+    if (seg.caducaAvisada && seg.caducaAvisada !== conexion.consentimientoCaduca) {
+      for (const u of [1, 7, 30]) delete seg.ultimos[`CADUCA_${u}`];
+    }
+    seg.caducaAvisada = conexion.consentimientoCaduca;
     const dias = Math.ceil((Date.parse(conexion.consentimientoCaduca) - ahora) / DIA_MS);
     const umbrales = [1, 7, 30];
     const umbral = umbrales.find((u) => dias >= 0 && dias <= u);

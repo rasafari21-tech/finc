@@ -6,7 +6,7 @@
  * es la fuente de verdad y el dominio nunca sale del dispositivo.
  */
 
-const VERSION = 'v34';
+const VERSION = 'v35';
 const SHELL = `shell-${VERSION}`;
 const ASSETS = `assets-${VERSION}`;
 
@@ -167,8 +167,16 @@ function leerAjusteBanco() {
     peticion.onsuccess = () => {
       const bd = peticion.result;
       try {
-        const get = bd.transaction('settings').objectStore('settings').get('banco');
-        get.onsuccess = () => resolver(get.result ?? null);
+        // 'pasarelaSw' va sin sellar (la bóveda con PIN no se puede abrir aquí);
+        // 'banco' solo sirve si FINC funciona sin PIN.
+        const st = bd.transaction('settings').objectStore('settings');
+        const get = st.get('pasarelaSw');
+        get.onsuccess = () => {
+          if (get.result?.url) return resolver({ pasarela: get.result });
+          const viejo = st.get('banco');
+          viejo.onsuccess = () => resolver(viejo.result ?? null);
+          viejo.onerror = () => resolver(null);
+        };
         get.onerror = () => resolver(null);
       } catch {
         resolver(null);

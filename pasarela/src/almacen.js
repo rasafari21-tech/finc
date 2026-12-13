@@ -6,7 +6,6 @@
  * entra nada. Es lo que permite reanudar sin duplicar tras una interrupción.
  */
 
-const CLAVE_SEQ = 'seq';
 const CLAVE_DISPOSITIVO = 'dispositivo';
 const CLAVE_CONEXION = 'conexion';
 const CLAVE_CONFIG = 'configBanco';
@@ -36,7 +35,6 @@ export function crearAlmacen(db) {
     async emparejar(registro) {
       await db.batch([
         db.prepare('DELETE FROM movimientos'),
-        escribir(CLAVE_SEQ, 0),
         escribir(CLAVE_DISPOSITIVO, registro),
         db.prepare("DELETE FROM estado WHERE clave = ?").bind(CLAVE_CONEXION),
       ]);
@@ -88,36 +86,39 @@ export function crearAlmacen(db) {
     },
 
     async seqActual() {
-      return (await leer(CLAVE_SEQ)) ?? 0;
+      const r = await db.prepare('SELECT COALESCE(MAX(seq), 0) AS n FROM movimientos').first();
+      return r?.n ?? 0;
     },
 
     /**
      * Aplica cambios. Cada cambio recibe el siguiente seq, de modo que la PWA
      * lo verá al pedir `desde` su último cursor.
      *
+     * El seq se calcula dentro de la propia sentencia (MAX + 1): D1 ejecuta
+     * las escrituras una a una, así que dos ciclos a la vez (cron horario y
+     * «Sincronizar ahora») nunca reciben el mismo número ni uno por debajo
+     * de un cursor que la PWA ya pasó.
+     *
      * @param {Array<{idExterno, firma, cuentaId, fechaLocal, eliminado, cuerpo}>} cambios
      */
     async aplicar(cambios, ahora = Date.now()) {
-      let seq = await almacen.seqActual();
       for (let i = 0; i < cambios.length; i += TROZO) {
         const trozo = cambios.slice(i, i + TROZO);
-        const sentencias = trozo.map((c) => {
-          seq += 1;
-          return db
+        const sentencias = trozo.map((c) =>
+          db
             .prepare(
               `INSERT INTO movimientos (id_externo, seq, firma, cuenta_id, fecha_local, eliminado, cuerpo, actualizado_en)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM movimientos), ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id_externo) DO UPDATE SET
                  seq = excluded.seq, firma = excluded.firma, cuenta_id = excluded.cuenta_id,
                  fecha_local = excluded.fecha_local, eliminado = excluded.eliminado,
                  cuerpo = excluded.cuerpo, actualizado_en = excluded.actualizado_en`,
             )
-            .bind(c.idExterno, seq, c.firma, c.cuentaId, c.fechaLocal, c.eliminado ? 1 : 0, c.cuerpo ?? null, ahora);
-        });
-        sentencias.push(escribir(CLAVE_SEQ, seq));
+            .bind(c.idExterno, c.firma, c.cuentaId, c.fechaLocal, c.eliminado ? 1 : 0, c.cuerpo ?? null, ahora),
+        );
         await db.batch(sentencias);
       }
-      return seq;
+      return almacen.seqActual();
     },
 
     /** Página para la PWA: todo lo que cambió después de `desde`. */

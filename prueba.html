@@ -1905,7 +1905,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-const VERSION_APP = 'v34';
+const VERSION_APP = 'v35';
 
 let registroSW = null;
 let recargaPendiente = false;
@@ -3396,6 +3396,14 @@ function crearRepo(motor, boveda) {
       const actual = await repo.estadoBanco();
       const { key, ...resto } = { ...actual, ...parcial };
       await repo.guardarAjuste('banco', resto);
+      // El Service Worker no puede abrir la bóveda: la dirección y el token de
+      // la pasarela van además SIN sellar (como el par de claves), solo para
+      // que un aviso push pueda pedir /estado.
+      if ('pasarela' in parcial) {
+        const p = resto.pasarela;
+        if (p?.url && p?.token) await motor.guardar('settings', { key: 'pasarelaSw', url: p.url, token: p.token });
+        else await motor.borrar('settings', 'pasarelaSw');
+      }
       return resto;
     },
 
@@ -3467,6 +3475,7 @@ const { periodosPendientes, planificarCierre, planificarIngresoNormal } = __req(
 const { diagnosticar, redactarAlerta } = __req('src/dominio/diagnostico.js');
 const { POR_ID: CATEGORIAS } = __req('src/dominio/categorias.js');
 const { distribuirInformal, limpiarSeleccion } = __req('src/dominio/informales.js');
+const { VERSION_RECONSTRUCCION } = __req('src/dominio/banco/propios.js');
 const { metasDe, llenarMetas, ORDEN_LLENADO_POR_DEFECTO, DIA_ADELANTO_POR_DEFECTO } = __req('src/dominio/ciclo.js');
 const { validarDestino, destinoAutomatico, categoriaDe, destinosDe, } = __req('src/dominio/destinos.js');
 // destinoAutomatico se usa para rellenar el destino unico de Reserva.
@@ -3783,7 +3792,7 @@ function crearComandos(repo, reloj) {
       await repo.agregarEvento({ tipo: 'CICLO_ANTICIPADO', periodId: conInicio.id, detalle: { inicio: fecha, cerrado: abierto.id } });
       // Un mes que nace con el adelanto ya se construye desde el banco: no
       // hace falta reconstruirlo.
-      await repo.guardarEstadoBanco({ reconstruidoPeriodo: conInicio.id, reconstruidoConDatos: true, reconstruccionVersion: 5 }); // = VERSION_RECONSTRUCCION de banco.js
+      await repo.guardarEstadoBanco({ reconstruidoPeriodo: conInicio.id, reconstruidoConDatos: true, reconstruccionVersion: VERSION_RECONSTRUCCION });
       return { ok: true, periodo: conInicio, cierre: r };
     },
 
@@ -4058,6 +4067,22 @@ function crearComandos(repo, reloj) {
         }
       }
 
+      // Un apunte tuyo enlazado con el banco («es el mismo», aporte enlazado,
+      // nómina): si lo borras, el movimiento del banco vuelve a procesarse en
+      // vez de quedar «conciliado» con nada.
+      if (!mov.externalRef && !porEdicion) {
+        const reg = await repo.bancoPorMovimiento(mov.id);
+        if (reg) {
+          await repo.guardarBanco({
+            ...reg,
+            estado: 'nuevo',
+            movementId: null,
+            ignorarManual: true,
+            historial: [...(reg.historial ?? []), { ts: reloj.ahora(), de: reg.estado, a: 'nuevo', motivo: 'MANUAL_ENLAZADO_ANULADO' }],
+          });
+        }
+      }
+
       const periodo = await comandos.recalcularPeriodo(periodId);
       return { ok: true, periodo };
     },
@@ -4122,6 +4147,17 @@ function crearComandos(repo, reloj) {
         detalle: { de: original.importeCents, a: rehacer.importeCents, idOriginal: id },
       });
 
+      // Enlazado por conciliación (sin externalRef): el enlace sigue al id nuevo.
+      if (!original.externalRef) {
+        const reg = await repo.bancoPorMovimiento(id);
+        if (reg) {
+          await repo.guardarBanco({
+            ...reg,
+            movementId: r.movimiento.id,
+            historial: [...(reg.historial ?? []), { ts: reloj.ahora(), de: reg.estado, a: reg.estado, motivo: 'MANUAL_ENLAZADO_EDITADO' }],
+          });
+        }
+      }
       if (original.externalRef) {
         const reg = await repo.bancoRegistro(original.externalRef);
         if (reg) {
@@ -4457,7 +4493,7 @@ __m['src/app/banco.js'] = function (__e, __req) {
 
 const { crearClasificador, quienEs } = __req('src/dominio/banco/clasificar.js');
 const { registrarRescate, resolverAporte, elegirCaixinha, recordatorio, totalPendiente } = __req('src/dominio/banco/reposiciones.js');
-const { normalizarConfiguracion, configuracionPorDefecto, ISPB_CAIXA } = __req('src/dominio/banco/propios.js');
+const { normalizarConfiguracion, configuracionPorDefecto, ISPB_CAIXA, VERSION_RECONSTRUCCION } = __req('src/dominio/banco/propios.js');
 const { normalizarTexto, soloDigitos } = __req('src/dominio/predicados.js');
 const { periodoDeFecha, anteriorPeriodo, siguientePeriodo, diaDeFecha } = __req('src/dominio/periodo.js');
 const { DIA_ADELANTO_POR_DEFECTO, ORDEN_LLENADO_POR_DEFECTO, metasDe } = __req('src/dominio/ciclo.js');
@@ -4465,8 +4501,7 @@ const { formatear } = __req('src/dominio/dinero.js');
 const { destinosDe } = __req('src/dominio/destinos.js');
 const { POR_ID: CATEGORIAS } = __req('src/dominio/categorias.js');
 
-/** Versión de la reconstrucción automática del mes: subirla rehace el mes una vez más. */
-const VERSION_RECONSTRUCCION = 5;
+
 
 /** D19: un ingreso desde este importe es parte del ingreso base (llena metas); por debajo, informal. */
 const UMBRAL_INGRESO_BASE = 10_000;
@@ -4595,6 +4630,14 @@ function crearBanco(repo, comandos, reloj) {
       if (!previo) {
         nuevos += 1;
         await repo.guardarBanco({ idExterno: e.idExterno, seq: e.seq, mov, estado: 'nuevo', movementId: null, historial: [], recibidoEn: reloj.ahora() });
+        continue;
+      }
+
+      // Reaparece algo que el banco había dejado de devolver: vuelve a procesarse
+      // (si lo eliminaste tú, se respeta).
+      if (previo.estado === 'eliminado' && previo.decididoPor !== 'usuario') {
+        cambios += 1;
+        await repo.guardarBanco(anotar({ ...previo, seq: e.seq, mov, movementId: null }, 'nuevo', 'REAPARECIDO'));
         continue;
       }
 
@@ -5167,7 +5210,10 @@ function crearBanco(repo, comandos, reloj) {
     const e = await estado();
     const pend = await pendientes();
     return {
-      emparejado: Boolean(e.pasarela?.url),
+      // Igual que pasarela.emparejada(): sin token o sin clave privada (tras
+      // restaurar una copia o un 401) hay que volver a emparejar.
+      emparejado: Boolean(e.pasarela?.url && e.pasarela?.token && (await repo.dispositivoBanco())?.privada),
+      pasarelaUrl: e.pasarela?.url ?? null,
       conexion: e.conexion ?? null,
       ultimaSyncOk: e.ultimaSyncOk ?? null,
       ultimoError: e.ultimoError ?? null,
@@ -5368,6 +5414,9 @@ function crearBanco(repo, comandos, reloj) {
     if (!copia?.datos) return { ok: false, codigo: 'SIN_COPIA' };
     await repo.vaciar();
     await repo.importar(copia.datos);
+    // La copia es de antes de reconstruir: sin esto, la sincronización siguiente
+    // lo volvería a reconstruir solo y el «deshacer» no serviría de nada.
+    await repo.guardarEstadoBanco({ reconstruidoPeriodo: copia.periodId, reconstruidoConDatos: true, reconstruccionVersion: VERSION_RECONSTRUCCION, reconstruccionDeshecha: copia.periodId });
     return { ok: true };
   }
 
@@ -5376,11 +5425,32 @@ function crearBanco(repo, comandos, reloj) {
     return copia ? { ts: copia.ts, periodId: copia.periodId } : null;
   }
 
-  return { recibir, procesar, pendientes, resolver, resumen, estado, importarDesde, rescatesDesde, ajustarAlBanco, config, reconstruirMes, deshacerReconstruccion, hayCopiaReconstruccion, asegurarConfiguracion, asegurarMesDesdeBanco };
+  // Todo lo que escribe en la bandeja o en el libro va en fila: dos
+  // sincronizaciones (o una sincronización y una respuesta tuya) nunca
+  // procesan a la vez el mismo movimiento. Las llamadas internas no pasan
+  // por la fila, así que no se bloquean entre sí.
+  let cola = Promise.resolve();
+  const enFila = (fn) => (...a) => {
+    const r = cola.then(() => fn(...a));
+    cola = r.catch(() => {});
+    return r;
+  };
+
+  return {
+    recibir: enFila(recibir),
+    procesar: enFila(procesar),
+    resolver: enFila(resolver),
+    ajustarAlBanco: enFila(ajustarAlBanco),
+    reconstruirMes: enFila(reconstruirMes),
+    deshacerReconstruccion: enFila(deshacerReconstruccion),
+    asegurarConfiguracion: enFila(asegurarConfiguracion),
+    asegurarMesDesdeBanco: enFila(asegurarMesDesdeBanco),
+    pendientes, resumen, estado, importarDesde, rescatesDesde, config, hayCopiaReconstruccion,
+  };
 }
 
-  __e.crearBanco = crearBanco;
   __e.VERSION_RECONSTRUCCION = VERSION_RECONSTRUCCION;
+  __e.crearBanco = crearBanco;
   __e.UMBRAL_INGRESO_BASE = UMBRAL_INGRESO_BASE;
   __e.USOS_RESCATE = USOS_RESCATE;
   __e.ESTADOS_FINALES = ESTADOS_FINALES;
@@ -5529,12 +5599,15 @@ function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalThis.fet
     async sincronizar({ forzar = false } = {}) {
       if (!(await pasarela.emparejada())) return { ok: false, codigo: 'NO_EMPAREJADO' };
       const { privada } = await repo.dispositivoBanco();
+      // Deja al día la copia sin sellar que lee el Service Worker para los avisos.
+      await repo.guardarEstadoBanco({ pasarela: await datos() });
       try {
         if (forzar) await pedir('/sincronizar', { metodo: 'POST' });
         await pasarela.estado();
 
         let cursor = (await repo.estadoBanco()).cursor ?? 0;
         let recibidos = 0;
+        const ilegibles = [];
         for (let i = 0; i < MAX_PAGINAS; i++) {
           const pagina = await pedir(`/sync?desde=${cursor}&limite=${LIMITE_PAGINA}`);
           const entradas = [];
@@ -5543,8 +5616,18 @@ function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalThis.fet
               entradas.push({ seq: m.seq, idExterno: m.idExterno, eliminado: true, mov: null });
               continue;
             }
-            const mov = JSON.parse(await descifrar(m.cuerpo, privada, m.idExterno));
-            if (mov.idExterno !== m.idExterno) throw new ErrorPasarela('SOBRE_CAMBIADO');
+            // Un sobre que este iPhone no puede abrir (cifrado para otra clave,
+            // alterado…) se salta y se anota: no puede bloquear todo lo demás.
+            let mov = null;
+            try {
+              mov = JSON.parse(await descifrar(m.cuerpo, privada, m.idExterno));
+            } catch {
+              mov = null;
+            }
+            if (!mov || mov.idExterno !== m.idExterno) {
+              ilegibles.push(m.idExterno);
+              continue;
+            }
             entradas.push({ seq: m.seq, idExterno: m.idExterno, eliminado: false, mov });
           }
           await banco.recibir(entradas);
@@ -5556,8 +5639,9 @@ function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalThis.fet
 
         const procesados = await banco.procesar();
         await banco.ajustarAlBanco(); // D21: Esenciales = saldo real de la cuenta
-        await repo.guardarEstadoBanco({ ultimaSyncOk: reloj.ahora(), ultimoError: null });
-        return { ok: true, recibidos, procesados, pendientes: (await banco.pendientes()).length };
+        const aviso = ilegibles.length ? { codigo: 'SOBRES_ILEGIBLES', n: ilegibles.length, ts: reloj.ahora() } : null;
+        await repo.guardarEstadoBanco({ ultimaSyncOk: reloj.ahora(), ultimoError: aviso });
+        return { ok: true, recibidos, procesados, ilegibles: ilegibles.length, pendientes: (await banco.pendientes()).length };
       } catch (e) {
         const codigo = e?.codigo ?? 'ERROR';
         await repo.guardarEstadoBanco({ ultimoError: { codigo, ts: reloj.ahora() } });
@@ -5640,6 +5724,13 @@ const ISPB_INTER = '00416968';
 const ISPB_CAIXA = '00360305';
 
 /** Las reglas del usuario viven en esta franja: detrás de internos y operaciones conocidas. */
+/**
+ * Versión de la reconstrucción automática del mes (D15+). Subirla rehace el
+ * mes abierto una vez más. Vive aquí para que app/banco.js y app/comandos.js
+ * usen el mismo valor.
+ */
+const VERSION_RECONSTRUCCION = 5;
+
 const PRIORIDAD_USUARIO = { min: 300, max: 599, porDefecto: 500 };
 
 /** Hoy: Inversión, Reserva y Plan de hotel se guardan en Caixinhas (D4). */
@@ -5757,6 +5848,7 @@ function prioridadUsuario(p) {
   __e.ACCIONES = ACCIONES;
   __e.ISPB_INTER = ISPB_INTER;
   __e.ISPB_CAIXA = ISPB_CAIXA;
+  __e.VERSION_RECONSTRUCCION = VERSION_RECONSTRUCCION;
   __e.PRIORIDAD_USUARIO = PRIORIDAD_USUARIO;
   __e.CAIXINHA_POR_DEFECTO = CAIXINHA_POR_DEFECTO;
 };
@@ -6834,6 +6926,7 @@ const TEXTO_ERROR = {
   NO_AUTORIZADO: 'La pasarela no reconoce este iPhone. Vuelve a emparejarlo en Ajustes.',
   SIN_PASARELA: 'Falta emparejar la pasarela en Ajustes.',
   SOBRE_CAMBIADO: 'Un movimiento llegó alterado y se ha descartado por seguridad.',
+  SOBRES_ILEGIBLES: 'Algún movimiento llegó cifrado para otra clave y se ha saltado. Si falta algo, vuelve a emparejar este iPhone.',
 };
 
 
@@ -7962,9 +8055,10 @@ function seccionNubank({ banco, config, ajustes, urlPorDefecto }) {
   const c = banco.conexion ?? {};
 
   const emparejar = `
+    ${banco?.pasarelaUrl ? '<p style="font-size:13px"><strong>Hay que volver a emparejar este iPhone</strong> (se restauró una copia o la pasarela rechazó el acceso). Pon otra vez el código de emparejar.</p>' : ''}
     <p style="font-size:13px">Conecta FINC con tu pasarela de Cloudflare para importar los movimientos de Nubank cada vez que Meu Pluggy los actualice. Tus datos llegan cifrados para este iPhone.</p>
     <div class="campo"><label for="pas-url">Dirección de la pasarela</label>
-      <input id="pas-url" type="url" data-campo="pasarelaUrl" value="${esc(urlPorDefecto ?? '')}" placeholder="https://finc-pasarela.….workers.dev" autocomplete="off"></div>
+      <input id="pas-url" type="url" data-campo="pasarelaUrl" value="${esc(banco?.pasarelaUrl ?? urlPorDefecto ?? '')}" placeholder="https://finc-pasarela.….workers.dev" autocomplete="off"></div>
     <div class="campo"><label for="pas-cod">Código de emparejar</label>
       <input id="pas-cod" type="password" data-campo="pasarelaCodigo" autocomplete="off"></div>
     <div class="botones" style="margin-top:0"><button class="btn principal" data-accion="banco-emparejar">Emparejar</button></div>`;

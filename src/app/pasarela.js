@@ -140,12 +140,15 @@ export function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalT
     async sincronizar({ forzar = false } = {}) {
       if (!(await pasarela.emparejada())) return { ok: false, codigo: 'NO_EMPAREJADO' };
       const { privada } = await repo.dispositivoBanco();
+      // Deja al día la copia sin sellar que lee el Service Worker para los avisos.
+      await repo.guardarEstadoBanco({ pasarela: await datos() });
       try {
         if (forzar) await pedir('/sincronizar', { metodo: 'POST' });
         await pasarela.estado();
 
         let cursor = (await repo.estadoBanco()).cursor ?? 0;
         let recibidos = 0;
+        const ilegibles = [];
         for (let i = 0; i < MAX_PAGINAS; i++) {
           const pagina = await pedir(`/sync?desde=${cursor}&limite=${LIMITE_PAGINA}`);
           const entradas = [];
@@ -154,8 +157,18 @@ export function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalT
               entradas.push({ seq: m.seq, idExterno: m.idExterno, eliminado: true, mov: null });
               continue;
             }
-            const mov = JSON.parse(await descifrar(m.cuerpo, privada, m.idExterno));
-            if (mov.idExterno !== m.idExterno) throw new ErrorPasarela('SOBRE_CAMBIADO');
+            // Un sobre que este iPhone no puede abrir (cifrado para otra clave,
+            // alterado…) se salta y se anota: no puede bloquear todo lo demás.
+            let mov = null;
+            try {
+              mov = JSON.parse(await descifrar(m.cuerpo, privada, m.idExterno));
+            } catch {
+              mov = null;
+            }
+            if (!mov || mov.idExterno !== m.idExterno) {
+              ilegibles.push(m.idExterno);
+              continue;
+            }
             entradas.push({ seq: m.seq, idExterno: m.idExterno, eliminado: false, mov });
           }
           await banco.recibir(entradas);
@@ -167,8 +180,9 @@ export function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalT
 
         const procesados = await banco.procesar();
         await banco.ajustarAlBanco(); // D21: Esenciales = saldo real de la cuenta
-        await repo.guardarEstadoBanco({ ultimaSyncOk: reloj.ahora(), ultimoError: null });
-        return { ok: true, recibidos, procesados, pendientes: (await banco.pendientes()).length };
+        const aviso = ilegibles.length ? { codigo: 'SOBRES_ILEGIBLES', n: ilegibles.length, ts: reloj.ahora() } : null;
+        await repo.guardarEstadoBanco({ ultimaSyncOk: reloj.ahora(), ultimoError: aviso });
+        return { ok: true, recibidos, procesados, ilegibles: ilegibles.length, pendientes: (await banco.pendientes()).length };
       } catch (e) {
         const codigo = e?.codigo ?? 'ERROR';
         await repo.guardarEstadoBanco({ ultimoError: { codigo, ts: reloj.ahora() } });

@@ -285,5 +285,6 @@ export const TEXTO_ERROR = {
   NO_AUTORIZADO: 'La pasarela no reconoce este iPhone. Vuelve a emparejarlo en Ajustes.',
   SIN_PASARELA: 'Falta emparejar la pasarela en Ajustes.',
   SOBRE_CAMBIADO: 'Un movimiento llegó alterado y se ha descartado por seguridad.',
+  SOBRES_ILEGIBLES: 'Algún movimiento llegó cifrado para otra clave y se ha saltado. Si falta algo, vuelve a emparejar este iPhone.',
 };
 

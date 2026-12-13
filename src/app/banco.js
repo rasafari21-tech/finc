@@ -14,7 +14,7 @@
 
 import { crearClasificador, quienEs } from '../dominio/banco/clasificar.js';
 import { registrarRescate, resolverAporte, elegirCaixinha, recordatorio, totalPendiente } from '../dominio/banco/reposiciones.js';
-import { normalizarConfiguracion, configuracionPorDefecto, ISPB_CAIXA } from '../dominio/banco/propios.js';
+import { normalizarConfiguracion, configuracionPorDefecto, ISPB_CAIXA, VERSION_RECONSTRUCCION } from '../dominio/banco/propios.js';
 import { normalizarTexto, soloDigitos } from '../dominio/predicados.js';
 import { periodoDeFecha, anteriorPeriodo, siguientePeriodo, diaDeFecha } from '../dominio/periodo.js';
 import { DIA_ADELANTO_POR_DEFECTO, ORDEN_LLENADO_POR_DEFECTO, metasDe } from '../dominio/ciclo.js';
@@ -22,8 +22,7 @@ import { formatear } from '../dominio/dinero.js';
 import { destinosDe } from '../dominio/destinos.js';
 import { POR_ID as CATEGORIAS } from '../dominio/categorias.js';
 
-/** Versión de la reconstrucción automática del mes: subirla rehace el mes una vez más. */
-export const VERSION_RECONSTRUCCION = 5;
+export { VERSION_RECONSTRUCCION };
 
 /** D19: un ingreso desde este importe es parte del ingreso base (llena metas); por debajo, informal. */
 export const UMBRAL_INGRESO_BASE = 10_000;
@@ -152,6 +151,14 @@ export function crearBanco(repo, comandos, reloj) {
       if (!previo) {
         nuevos += 1;
         await repo.guardarBanco({ idExterno: e.idExterno, seq: e.seq, mov, estado: 'nuevo', movementId: null, historial: [], recibidoEn: reloj.ahora() });
+        continue;
+      }
+
+      // Reaparece algo que el banco había dejado de devolver: vuelve a procesarse
+      // (si lo eliminaste tú, se respeta).
+      if (previo.estado === 'eliminado' && previo.decididoPor !== 'usuario') {
+        cambios += 1;
+        await repo.guardarBanco(anotar({ ...previo, seq: e.seq, mov, movementId: null }, 'nuevo', 'REAPARECIDO'));
         continue;
       }
 
@@ -724,7 +731,10 @@ export function crearBanco(repo, comandos, reloj) {
     const e = await estado();
     const pend = await pendientes();
     return {
-      emparejado: Boolean(e.pasarela?.url),
+      // Igual que pasarela.emparejada(): sin token o sin clave privada (tras
+      // restaurar una copia o un 401) hay que volver a emparejar.
+      emparejado: Boolean(e.pasarela?.url && e.pasarela?.token && (await repo.dispositivoBanco())?.privada),
+      pasarelaUrl: e.pasarela?.url ?? null,
       conexion: e.conexion ?? null,
       ultimaSyncOk: e.ultimaSyncOk ?? null,
       ultimoError: e.ultimoError ?? null,
@@ -925,6 +935,9 @@ export function crearBanco(repo, comandos, reloj) {
     if (!copia?.datos) return { ok: false, codigo: 'SIN_COPIA' };
     await repo.vaciar();
     await repo.importar(copia.datos);
+    // La copia es de antes de reconstruir: sin esto, la sincronización siguiente
+    // lo volvería a reconstruir solo y el «deshacer» no serviría de nada.
+    await repo.guardarEstadoBanco({ reconstruidoPeriodo: copia.periodId, reconstruidoConDatos: true, reconstruccionVersion: VERSION_RECONSTRUCCION, reconstruccionDeshecha: copia.periodId });
     return { ok: true };
   }
 
@@ -933,5 +946,26 @@ export function crearBanco(repo, comandos, reloj) {
     return copia ? { ts: copia.ts, periodId: copia.periodId } : null;
   }
 
-  return { recibir, procesar, pendientes, resolver, resumen, estado, importarDesde, rescatesDesde, ajustarAlBanco, config, reconstruirMes, deshacerReconstruccion, hayCopiaReconstruccion, asegurarConfiguracion, asegurarMesDesdeBanco };
+  // Todo lo que escribe en la bandeja o en el libro va en fila: dos
+  // sincronizaciones (o una sincronización y una respuesta tuya) nunca
+  // procesan a la vez el mismo movimiento. Las llamadas internas no pasan
+  // por la fila, así que no se bloquean entre sí.
+  let cola = Promise.resolve();
+  const enFila = (fn) => (...a) => {
+    const r = cola.then(() => fn(...a));
+    cola = r.catch(() => {});
+    return r;
+  };
+
+  return {
+    recibir: enFila(recibir),
+    procesar: enFila(procesar),
+    resolver: enFila(resolver),
+    ajustarAlBanco: enFila(ajustarAlBanco),
+    reconstruirMes: enFila(reconstruirMes),
+    deshacerReconstruccion: enFila(deshacerReconstruccion),
+    asegurarConfiguracion: enFila(asegurarConfiguracion),
+    asegurarMesDesdeBanco: enFila(asegurarMesDesdeBanco),
+    pendientes, resumen, estado, importarDesde, rescatesDesde, config, hayCopiaReconstruccion,
+  };
 }
