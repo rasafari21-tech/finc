@@ -211,3 +211,29 @@ test('aviso (D17/D18): los rescates cuentan como «por decidir» solo desde la f
   assert.equal(con - sin, 1); // el único rescate de los datos ficticios
   assert.equal(await contar('2027-01-01'), sin);
 });
+
+test('dos ciclos a la vez (cron y «Sincronizar ahora»): seq únicos y crecientes', async () => {
+  const { almacen, filas } = await montar();
+  const cambio = (id) => ({ idExterno: id, firma: 'f' + id, cuentaId: 'c', fechaLocal: '2026-12-01', eliminado: false, cuerpo: 'x' });
+  await Promise.all([
+    almacen.aplicar([cambio('a1'), cambio('a2'), cambio('a3')]),
+    almacen.aplicar([cambio('b1'), cambio('b2'), cambio('a2')]),
+  ]);
+  const seqs = filas().map((f) => f.seq);
+  assert.equal(new Set(seqs).size, seqs.length);
+  assert.equal(await almacen.seqActual(), Math.max(...seqs));
+});
+
+test('si se empareja otro iPhone a mitad del ciclo, no se guarda nada cifrado para la clave vieja', async () => {
+  const { ciclo, filas, almacen } = await montar();
+  const otro = await generarParDispositivo();
+  const r = await ciclo({
+    importarClave: async (jwk) => {
+      // justo después de descargar, alguien empareja otro dispositivo
+      await almacen.emparejar({ tokenHash: 'y'.repeat(64), clavePublica: otro.publicaJwk, emparejadoEn: AHORA });
+      return importarClavePublica(jwk);
+    },
+  });
+  assert.equal(r.resultado, 'DISPOSITIVO_CAMBIADO');
+  assert.equal(filas().length, 0);
+});

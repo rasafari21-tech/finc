@@ -171,6 +171,15 @@ export async function ejecutarCiclo({ almacen, proveedor, cifrar, importarClave,
     }
   }
 
+  // Si mientras se descargaba se emparejó otro iPhone, todo lo de arriba
+  // está cifrado para una clave que ya no vale: no se guarda nada (el ciclo
+  // siguiente lo descarga de nuevo para la clave nueva).
+  const actual = await almacen.dispositivo();
+  if (!actual || JSON.stringify(actual.clavePublica) !== JSON.stringify(dispositivo.clavePublica)) {
+    await almacen.anotar('CICLO', 'DISPOSITIVO_CAMBIADO', null, ahora);
+    return { resultado: 'DISPOSITIVO_CAMBIADO' };
+  }
+
   const seq = await almacen.aplicar(cambios, ahora);
 
   await almacen.guardarConexion({

@@ -421,6 +421,14 @@ export function crearRepo(motor, boveda) {
       const actual = await repo.estadoBanco();
       const { key, ...resto } = { ...actual, ...parcial };
       await repo.guardarAjuste('banco', resto);
+      // El Service Worker no puede abrir la bóveda: la dirección y el token de
+      // la pasarela van además SIN sellar (como el par de claves), solo para
+      // que un aviso push pueda pedir /estado.
+      if ('pasarela' in parcial) {
+        const p = resto.pasarela;
+        if (p?.url && p?.token) await motor.guardar('settings', { key: 'pasarelaSw', url: p.url, token: p.token });
+        else await motor.borrar('settings', 'pasarelaSw');
+      }
       return resto;
     },
 

@@ -30,6 +30,13 @@ export const ISPB_INTER = '00416968';
 export const ISPB_CAIXA = '00360305';
 
 /** Las reglas del usuario viven en esta franja: detrás de internos y operaciones conocidas. */
+/**
+ * Versión de la reconstrucción automática del mes (D15+). Subirla rehace el
+ * mes abierto una vez más. Vive aquí para que app/banco.js y app/comandos.js
+ * usen el mismo valor.
+ */
+export const VERSION_RECONSTRUCCION = 5;
+
 export const PRIORIDAD_USUARIO = { min: 300, max: 599, porDefecto: 500 };
 
 /** Hoy: Inversión, Reserva y Plan de hotel se guardan en Caixinhas (D4). */

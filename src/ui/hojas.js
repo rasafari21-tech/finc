@@ -1103,9 +1103,10 @@ export function seccionNubank({ banco, config, ajustes, urlPorDefecto }) {
   const c = banco.conexion ?? {};
 
   const emparejar = `
+    ${banco?.pasarelaUrl ? '<p style="font-size:13px"><strong>Hay que volver a emparejar este iPhone</strong> (se restauró una copia o la pasarela rechazó el acceso). Pon otra vez el código de emparejar.</p>' : ''}
     <p style="font-size:13px">Conecta FINC con tu pasarela de Cloudflare para importar los movimientos de Nubank cada vez que Meu Pluggy los actualice. Tus datos llegan cifrados para este iPhone.</p>
     <div class="campo"><label for="pas-url">Dirección de la pasarela</label>
-      <input id="pas-url" type="url" data-campo="pasarelaUrl" value="${esc(urlPorDefecto ?? '')}" placeholder="https://finc-pasarela.….workers.dev" autocomplete="off"></div>
+      <input id="pas-url" type="url" data-campo="pasarelaUrl" value="${esc(banco?.pasarelaUrl ?? urlPorDefecto ?? '')}" placeholder="https://finc-pasarela.….workers.dev" autocomplete="off"></div>
     <div class="campo"><label for="pas-cod">Código de emparejar</label>
       <input id="pas-cod" type="password" data-campo="pasarelaCodigo" autocomplete="off"></div>
     <div class="botones" style="margin-top:0"><button class="btn principal" data-accion="banco-emparejar">Emparejar</button></div>`;

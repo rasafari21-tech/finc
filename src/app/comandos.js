@@ -14,6 +14,7 @@ import { periodosPendientes, planificarCierre, planificarIngresoNormal } from '.
 import { diagnosticar, redactarAlerta } from '../dominio/diagnostico.js';
 import { POR_ID as CATEGORIAS } from '../dominio/categorias.js';
 import { distribuirInformal, limpiarSeleccion } from '../dominio/informales.js';
+import { VERSION_RECONSTRUCCION } from '../dominio/banco/propios.js';
 import { metasDe, llenarMetas, ORDEN_LLENADO_POR_DEFECTO, DIA_ADELANTO_POR_DEFECTO } from '../dominio/ciclo.js';
 import {
   validarDestino, destinoAutomatico, categoriaDe, destinosDe,
@@ -334,7 +335,7 @@ export function crearComandos(repo, reloj) {
       await repo.agregarEvento({ tipo: 'CICLO_ANTICIPADO', periodId: conInicio.id, detalle: { inicio: fecha, cerrado: abierto.id } });
       // Un mes que nace con el adelanto ya se construye desde el banco: no
       // hace falta reconstruirlo.
-      await repo.guardarEstadoBanco({ reconstruidoPeriodo: conInicio.id, reconstruidoConDatos: true, reconstruccionVersion: 5 }); // = VERSION_RECONSTRUCCION de banco.js
+      await repo.guardarEstadoBanco({ reconstruidoPeriodo: conInicio.id, reconstruidoConDatos: true, reconstruccionVersion: VERSION_RECONSTRUCCION });
       return { ok: true, periodo: conInicio, cierre: r };
     },
 
@@ -609,6 +610,22 @@ export function crearComandos(repo, reloj) {
         }
       }
 
+      // Un apunte tuyo enlazado con el banco («es el mismo», aporte enlazado,
+      // nómina): si lo borras, el movimiento del banco vuelve a procesarse en
+      // vez de quedar «conciliado» con nada.
+      if (!mov.externalRef && !porEdicion) {
+        const reg = await repo.bancoPorMovimiento(mov.id);
+        if (reg) {
+          await repo.guardarBanco({
+            ...reg,
+            estado: 'nuevo',
+            movementId: null,
+            ignorarManual: true,
+            historial: [...(reg.historial ?? []), { ts: reloj.ahora(), de: reg.estado, a: 'nuevo', motivo: 'MANUAL_ENLAZADO_ANULADO' }],
+          });
+        }
+      }
+
       const periodo = await comandos.recalcularPeriodo(periodId);
       return { ok: true, periodo };
     },
@@ -673,6 +690,17 @@ export function crearComandos(repo, reloj) {
         detalle: { de: original.importeCents, a: rehacer.importeCents, idOriginal: id },
       });
 
+      // Enlazado por conciliación (sin externalRef): el enlace sigue al id nuevo.
+      if (!original.externalRef) {
+        const reg = await repo.bancoPorMovimiento(id);
+        if (reg) {
+          await repo.guardarBanco({
+            ...reg,
+            movementId: r.movimiento.id,
+            historial: [...(reg.historial ?? []), { ts: reloj.ahora(), de: reg.estado, a: reg.estado, motivo: 'MANUAL_ENLAZADO_EDITADO' }],
+          });
+        }
+      }
       if (original.externalRef) {
         const reg = await repo.bancoRegistro(original.externalRef);
         if (reg) {

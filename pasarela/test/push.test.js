@@ -16,6 +16,7 @@ import { generarParDispositivo, deB64u } from '../src/cifrado.js';
 const H = 3600_000;
 const LUNES_07_SP = Date.parse('2026-12-14T10:00:00Z'); // lunes, 07:00 en São Paulo
 const MARTES_15 = Date.parse('2026-12-15T18:00:00Z');
+const DIA = 86_400_000;
 
 test('VAPID: se genera una vez y se reutiliza', async () => {
   const almacen = crearAlmacen(crearD1());
@@ -133,4 +134,15 @@ test('suscripción con endpoint que no es https: rechazada', async () => {
   const { token } = await r.json();
   const s = await atender(new Request('https://p.ejemplo/push/suscribir', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ suscripcion: { endpoint: 'http://malo' } }) }), env);
   assert.equal(s.status, 400);
+});
+
+test('caducidad: tras renovar el consentimiento (fecha nueva), los avisos 30/7/1 vuelven a darse', () => {
+  const caduca1 = new Date(MARTES_15 + 5 * DIA).toISOString();
+  const a = decidirAvisos({ conexion: { estado: 'ACTIVA', consentimientoCaduca: caduca1, ultimaSyncOk: MARTES_15 }, ahora: MARTES_15 });
+  assert.equal(a.avisos[0].tipo, 'CADUCA_7');
+  // Se renueva: nueva caducidad, y un año después faltan 5 días otra vez.
+  const luego = MARTES_15 + 365 * DIA;
+  const caduca2 = new Date(luego + 5 * DIA).toISOString();
+  const b = decidirAvisos({ conexion: { estado: 'ACTIVA', consentimientoCaduca: caduca2, ultimaSyncOk: luego }, seguimiento: a.seguimiento, ahora: luego });
+  assert.equal(b.avisos[0]?.tipo, 'CADUCA_7');
 });
