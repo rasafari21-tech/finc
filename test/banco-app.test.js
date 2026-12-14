@@ -742,3 +742,36 @@ test('enlace con un apunte manual: editarlo mantiene el enlace; borrarlo devuelv
   await banco.procesar();
   assert.equal((await comandos.periodoActual()).totales.ESENCIALES, u(50));
 });
+
+test('D21: un gasto apuntado a mano después del último refresco de Nubank no se borra con el ajuste al saldo', async () => {
+  const { banco, comandos, repo, reloj } = await montar();
+  await repo.guardarEstadoBanco({ saldos: { cuentaCents: 10000, fecha: '2026-12-10T10:00:00Z' } });
+  await banco.ajustarAlBanco();
+  let p = await comandos.periodoActual();
+  assert.equal(p.techos.ESENCIALES - p.totales.ESENCIALES, 10000);
+  // A las 12:00 (después del refresco de las 10:00) apuntas 30 a mano.
+  await comandos.registrarGasto({ bucket: 'ESENCIALES', categoryId: 'mercado', importeCents: 3000, ts: Date.parse('2026-12-10T12:00:00Z') });
+  await banco.ajustarAlBanco();
+  p = await comandos.periodoActual();
+  assert.equal(p.techos.ESENCIALES - p.totales.ESENCIALES, 7000);
+  assert.ok(reloj);
+});
+
+test('un fallo sin código guarda un detalle técnico para diagnosticarlo', async () => {
+  const { crearPasarela } = await import('../src/app/pasarela.js');
+  const { repo, banco, reloj } = await montar();
+  const { generarParDispositivo } = await import('../src/datos/cifrado-banco.js');
+  const par = await generarParDispositivo();
+  await repo.guardarDispositivoBanco({ privada: par.privada, publicaJwk: par.publicaJwk });
+  await repo.guardarEstadoBanco({ pasarela: { url: 'https://p.ejemplo', token: 'tok' } });
+  const p = crearPasarela({ repo, banco, reloj, fetch: async () => new Response('{"emparejado":true}', { status: 200 }) });
+  const bancoRoto = banco;
+  const original = bancoRoto.procesar;
+  bancoRoto.procesar = async () => { throw new TypeError('algo raro'); };
+  const r = await p.sincronizar();
+  bancoRoto.procesar = original;
+  assert.equal(r.ok, false);
+  const err = (await repo.estadoBanco()).ultimoError;
+  assert.equal(err.codigo, 'ERROR');
+  assert.match(err.detalle, /TypeError: algo raro/);
+});

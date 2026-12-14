@@ -1905,7 +1905,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-const VERSION_APP = 'v35';
+const VERSION_APP = 'v36';
 
 let registroSW = null;
 let recargaPendiente = false;
@@ -3262,8 +3262,9 @@ function crearRepo(motor, boveda) {
      * techo de Esenciales a una Caixinha por un aporte de más), con el
      * periodo actualizado, en una transacción.
      */
-    async agregarAsignaciones({ asignaciones, periodo, evento = null }) {
+    async agregarAsignaciones({ asignaciones, periodo, evento = null, borrar = [] }) {
       await motor.transaccion(['allocations', 'periods', 'auditLog'], async () => {
+        for (const id of borrar) await motor.borrar('allocations', id);
         for (const a of asignaciones) {
           await motor.guardar('allocations', await sellar('allocations', { id: a.id ?? nuevoId(), periodId: periodo.id, ...a }));
         }
@@ -4961,11 +4962,20 @@ function crearBanco(repo, comandos, reloj) {
     const previas = (await repo.asignaciones(periodo.id)).filter((a) => a.movementId === id);
     const yaAjustado = previas.reduce((t, a) => t + a.centavos, 0);
     const sinAjuste = (periodo.techos.ESENCIALES ?? 0) - yaAjustado - (periodo.totales.ESENCIALES ?? 0);
-    const delta = cuenta - sinAjuste;
+    // Lo que apuntaste a mano DESPUÉS del último refresco de Nubank aún no está
+    // en ese saldo: se descuenta (o se suma) para no borrarlo hasta que llegue.
+    const corte = Date.parse(e.saldos.fecha ?? '') || 0;
+    const enlazados = new Set((await repo.bancoTodos()).map((r) => r.movementId).filter(Boolean));
+    let pendienteDelBanco = 0;
+    for (const m of await repo.movimientos({ periodId: periodo.id })) {
+      if ((m.origen ?? 'manual') !== 'manual' || m.externalRef || enlazados.has(m.id) || !(m.ts > corte)) continue;
+      pendienteDelBanco += m.tipo === 'ingreso' ? -m.importeCents : m.importeCents;
+    }
+    const delta = cuenta - pendienteDelBanco - sinAjuste;
     if (delta === yaAjustado) return { deltaCents: delta, cambiado: false };
-    for (const a of previas) await repo.motor.borrar('allocations', a.id);
     const techos = { ...periodo.techos, ESENCIALES: (periodo.techos.ESENCIALES ?? 0) - yaAjustado + delta };
     await repo.agregarAsignaciones({
+      borrar: previas.map((a) => a.id),
       asignaciones: delta ? [{ movementId: id, bucket: 'ESENCIALES', centavos: delta, motivo: 'ajuste-banco' }] : [],
       periodo: { ...periodo, techos },
       evento: { tipo: 'AJUSTE_AL_BANCO', periodId: periodo.id, detalle: { deltaCents: delta } },
@@ -5644,7 +5654,10 @@ function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalThis.fet
         return { ok: true, recibidos, procesados, ilegibles: ilegibles.length, pendientes: (await banco.pendientes()).length };
       } catch (e) {
         const codigo = e?.codigo ?? 'ERROR';
-        await repo.guardarEstadoBanco({ ultimoError: { codigo, ts: reloj.ahora() } });
+        // Detalle técnico (tipo y mensaje del error, sin datos tuyos) para
+        // poder diagnosticar un «ERROR» genérico desde una captura.
+        const detalle = e?.codigo ? null : `${e?.name ?? 'Error'}: ${String(e?.message ?? e).slice(0, 120)}`;
+        await repo.guardarEstadoBanco({ ultimoError: { codigo, detalle, ts: reloj.ahora() } });
         // Token rechazado: la pasarela se reemparejó o se revocó.
         if (e?.http === 401) await repo.guardarEstadoBanco({ pasarela: { ...(await datos()), token: null } });
         return { ok: false, codigo };
@@ -6892,10 +6905,12 @@ function avisosBanco(banco) {
         <div class="acciones"><button class="principal" data-accion="ver-ajustes">Ver estado</button></div>
       </div>`);
   } else if (banco.ultimoError && banco.emparejado) {
+    const soloAviso = banco.ultimoError.codigo === 'SOBRES_ILEGIBLES';
     partes.push(`
-      <div class="aviso rojo">
-        <strong>No se pudo sincronizar con Nubank.</strong>
+      <div class="aviso ${soloAviso ? 'ambar' : 'rojo'}">
+        <strong>${soloAviso ? 'Sincronizado, con un aviso.' : 'No se pudo sincronizar con Nubank.'}</strong>
         ${esc(TEXTO_ERROR[banco.ultimoError.codigo] ?? 'Se reintentará solo.')}
+        ${banco.ultimoError.detalle ? `<br><small style="color:var(--tinta-3)">Detalle: ${esc(banco.ultimoError.detalle)}</small>` : ''}
         <div class="acciones"><button class="principal" data-accion="banco-sincronizar">Reintentar</button></div>
       </div>`);
   }
@@ -8073,7 +8088,7 @@ function seccionNubank({ banco, config, ajustes, urlPorDefecto }) {
       <div class="fila"><span class="t">Autorización caduca</span><span class="v">${esc(c.consentimientoCaduca ? fechaCorta(String(c.consentimientoCaduca).slice(0, 10)) : '—')}</span></div>
       <div class="fila"><span class="t">Importa al libro desde</span><span class="v">${esc(fechaCorta(banco.importarDesde))}</span>
         <span class="s">Lo anterior se guarda como historial, sin tocar los techos.</span></div>
-      ${banco.ultimoError ? `<div class="fila"><span class="t">Último error</span><span class="v">${esc(banco.ultimoError.codigo)}</span><span class="s">${esc(fechaHora(banco.ultimoError.ts))}</span></div>` : ''}
+      ${banco.ultimoError ? `<div class="fila"><span class="t">Último error</span><span class="v">${esc(banco.ultimoError.codigo)}</span><span class="s">${esc(fechaHora(banco.ultimoError.ts))}${banco.ultimoError.detalle ? ` · ${esc(banco.ultimoError.detalle)}` : ''}</span></div>` : ''}
     </div>
     <p style="font-size:13px;margin-top:10px">${banco.avisos?.activos
       ? 'Avisos activados en este iPhone: te llegará uno cuando haya movimientos que clasificar, si falla la conexión o caduca la autorización, y el resumen de las 07:00.'

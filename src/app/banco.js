@@ -482,11 +482,20 @@ export function crearBanco(repo, comandos, reloj) {
     const previas = (await repo.asignaciones(periodo.id)).filter((a) => a.movementId === id);
     const yaAjustado = previas.reduce((t, a) => t + a.centavos, 0);
     const sinAjuste = (periodo.techos.ESENCIALES ?? 0) - yaAjustado - (periodo.totales.ESENCIALES ?? 0);
-    const delta = cuenta - sinAjuste;
+    // Lo que apuntaste a mano DESPUÉS del último refresco de Nubank aún no está
+    // en ese saldo: se descuenta (o se suma) para no borrarlo hasta que llegue.
+    const corte = Date.parse(e.saldos.fecha ?? '') || 0;
+    const enlazados = new Set((await repo.bancoTodos()).map((r) => r.movementId).filter(Boolean));
+    let pendienteDelBanco = 0;
+    for (const m of await repo.movimientos({ periodId: periodo.id })) {
+      if ((m.origen ?? 'manual') !== 'manual' || m.externalRef || enlazados.has(m.id) || !(m.ts > corte)) continue;
+      pendienteDelBanco += m.tipo === 'ingreso' ? -m.importeCents : m.importeCents;
+    }
+    const delta = cuenta - pendienteDelBanco - sinAjuste;
     if (delta === yaAjustado) return { deltaCents: delta, cambiado: false };
-    for (const a of previas) await repo.motor.borrar('allocations', a.id);
     const techos = { ...periodo.techos, ESENCIALES: (periodo.techos.ESENCIALES ?? 0) - yaAjustado + delta };
     await repo.agregarAsignaciones({
+      borrar: previas.map((a) => a.id),
       asignaciones: delta ? [{ movementId: id, bucket: 'ESENCIALES', centavos: delta, motivo: 'ajuste-banco' }] : [],
       periodo: { ...periodo, techos },
       evento: { tipo: 'AJUSTE_AL_BANCO', periodId: periodo.id, detalle: { deltaCents: delta } },

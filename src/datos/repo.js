@@ -287,8 +287,9 @@ export function crearRepo(motor, boveda) {
      * techo de Esenciales a una Caixinha por un aporte de más), con el
      * periodo actualizado, en una transacción.
      */
-    async agregarAsignaciones({ asignaciones, periodo, evento = null }) {
+    async agregarAsignaciones({ asignaciones, periodo, evento = null, borrar = [] }) {
       await motor.transaccion(['allocations', 'periods', 'auditLog'], async () => {
+        for (const id of borrar) await motor.borrar('allocations', id);
         for (const a of asignaciones) {
           await motor.guardar('allocations', await sellar('allocations', { id: a.id ?? nuevoId(), periodId: periodo.id, ...a }));
         }

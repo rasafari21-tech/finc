@@ -185,7 +185,10 @@ export function crearPasarela({ repo, banco, reloj, fetch: f = (...a) => globalT
         return { ok: true, recibidos, procesados, ilegibles: ilegibles.length, pendientes: (await banco.pendientes()).length };
       } catch (e) {
         const codigo = e?.codigo ?? 'ERROR';
-        await repo.guardarEstadoBanco({ ultimoError: { codigo, ts: reloj.ahora() } });
+        // Detalle técnico (tipo y mensaje del error, sin datos tuyos) para
+        // poder diagnosticar un «ERROR» genérico desde una captura.
+        const detalle = e?.codigo ? null : `${e?.name ?? 'Error'}: ${String(e?.message ?? e).slice(0, 120)}`;
+        await repo.guardarEstadoBanco({ ultimoError: { codigo, detalle, ts: reloj.ahora() } });
         // Token rechazado: la pasarela se reemparejó o se revocó.
         if (e?.http === 401) await repo.guardarEstadoBanco({ pasarela: { ...(await datos()), token: null } });
         return { ok: false, codigo };
