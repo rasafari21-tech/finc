@@ -251,10 +251,12 @@ export function avisosBanco(banco) {
         <div class="acciones"><button class="principal" data-accion="ver-ajustes">Ver estado</button></div>
       </div>`);
   } else if (banco.ultimoError && banco.emparejado) {
+    const soloAviso = banco.ultimoError.codigo === 'SOBRES_ILEGIBLES';
     partes.push(`
-      <div class="aviso rojo">
-        <strong>No se pudo sincronizar con Nubank.</strong>
+      <div class="aviso ${soloAviso ? 'ambar' : 'rojo'}">
+        <strong>${soloAviso ? 'Sincronizado, con un aviso.' : 'No se pudo sincronizar con Nubank.'}</strong>
         ${esc(TEXTO_ERROR[banco.ultimoError.codigo] ?? 'Se reintentará solo.')}
+        ${banco.ultimoError.detalle ? `<br><small style="color:var(--tinta-3)">Detalle: ${esc(banco.ultimoError.detalle)}</small>` : ''}
         <div class="acciones"><button class="principal" data-accion="banco-sincronizar">Reintentar</button></div>
       </div>`);
   }

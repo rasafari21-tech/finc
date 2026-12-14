@@ -1121,7 +1121,7 @@ export function seccionNubank({ banco, config, ajustes, urlPorDefecto }) {
       <div class="fila"><span class="t">Autorización caduca</span><span class="v">${esc(c.consentimientoCaduca ? fechaCorta(String(c.consentimientoCaduca).slice(0, 10)) : '—')}</span></div>
       <div class="fila"><span class="t">Importa al libro desde</span><span class="v">${esc(fechaCorta(banco.importarDesde))}</span>
         <span class="s">Lo anterior se guarda como historial, sin tocar los techos.</span></div>
-      ${banco.ultimoError ? `<div class="fila"><span class="t">Último error</span><span class="v">${esc(banco.ultimoError.codigo)}</span><span class="s">${esc(fechaHora(banco.ultimoError.ts))}</span></div>` : ''}
+      ${banco.ultimoError ? `<div class="fila"><span class="t">Último error</span><span class="v">${esc(banco.ultimoError.codigo)}</span><span class="s">${esc(fechaHora(banco.ultimoError.ts))}${banco.ultimoError.detalle ? ` · ${esc(banco.ultimoError.detalle)}` : ''}</span></div>` : ''}
     </div>
     <p style="font-size:13px;margin-top:10px">${banco.avisos?.activos
       ? 'Avisos activados en este iPhone: te llegará uno cuando haya movimientos que clasificar, si falla la conexión o caduca la autorización, y el resumen de las 07:00.'
