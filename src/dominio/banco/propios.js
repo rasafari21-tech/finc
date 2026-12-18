@@ -37,6 +37,13 @@ export const ISPB_CAIXA = '00360305';
  */
 export const VERSION_RECONSTRUCCION = 5;
 
+/**
+ * D23: «los rescates de este mes no cuentan» (D18) se pactó el 10/12/2026
+ * para los rescates que ya había. Desde el día siguiente, cada rescate de
+ * Caixinha se vuelve a declarar.
+ */
+export const RESCATES_SE_DECLARAN_DESDE = '2026-12-11';
+
 export const PRIORIDAD_USUARIO = { min: 300, max: 599, porDefecto: 500 };
 
 /** Hoy: Inversión, Reserva y Plan de hotel se guardan en Caixinhas (D4). */

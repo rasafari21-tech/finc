@@ -195,7 +195,7 @@ test('rescate: FINC pregunta; «lo repondré» abre recordatorio y el aporte sig
   await importar(r);
   const [p] = await banco.pendientes();
   assert.equal(p.motivo, 'DECLARAR_RESCATE');
-  assert.deepEqual(p.opciones.map((o) => o.bucket), ['ESENCIALES', 'INVERSION', 'RESERVA', 'RECOMPENSAS']);
+  assert.deepEqual(p.opciones.map((o) => o.bucket), ['INVERSION', 'RESERVA', 'RECOMPENSAS']);
   assert.equal((await banco.resolver(r.idExterno, { accion: 'rescate', reponer: true })).ok, true);
   let res = await banco.resumen();
   assert.equal(res.deudaCents, u(100));
@@ -322,7 +322,7 @@ test('rescate «lo uso para Reserva»: suma ese dinero al techo de Reserva sin a
   assert.equal((await repo.bancoRegistro(r.idExterno)).estado, 'contabilizado');
 });
 
-test('D18/D19: los rescates de este mes van solos a Esenciales; los del mes siguiente se declaran', async () => {
+test('D18/D19/D23: los rescates anteriores al 11/12 van solos a Esenciales; los de después se declaran', async () => {
   const { banco, comandos, repo, importar } = await montar();
   await banco.asegurarConfiguracion({ emparejado: true });
   const e = await repo.estadoBanco();
@@ -334,9 +334,8 @@ test('D18/D19: los rescates de este mes van solos a Esenciales; los del mes sigu
   assert.equal((await banco.pendientes()).length, 0);
   assert.equal((await banco.resumen()).deudaCents, 0);
   assert.equal((await comandos.periodoActual()).techos.ESENCIALES - antesE, u(50));
-  // Un mes después (otro periodo abierto), cuenta y se pregunta.
-  await repo.guardarEstadoBanco({ rescatesDesdePeriodo: (await comandos.periodoActual()).id });
-  const r2 = rescate(20, { localDate: '2026-12-08' });
+  // D23: desde el 11/12 vuelve a preguntarse.
+  const r2 = rescate(20, { localDate: '2026-12-12' });
   await importar(r2);
   assert.equal((await repo.bancoRegistro(r2.idExterno)).motivo, 'DECLARAR_RESCATE');
 });
@@ -774,4 +773,37 @@ test('un fallo sin código guarda un detalle técnico para diagnosticarlo', asyn
   const err = (await repo.estadoBanco()).ultimoError;
   assert.equal(err.codigo, 'ERROR');
   assert.match(err.detalle, /TypeError: algo raro/);
+});
+
+test('D23: un rescate desde el 11/12 se pregunta; «era de Reserva y lo gasté» no abre deuda ni crea ingreso', async () => {
+  const { banco, comandos, repo, importar } = await montar();
+  await banco.asegurarConfiguracion({ emparejado: true });
+  const r = rescate(60, { localDate: '2026-12-15' });
+  const antes = await comandos.periodoActual();
+  await importar(r);
+  const [p] = await banco.pendientes();
+  assert.equal(p.motivo, 'DECLARAR_RESCATE');
+  assert.equal((await banco.resolver(r.idExterno, { accion: 'rescate', origen: 'RESERVA' })).ok, true);
+  const reg = await repo.bancoRegistro(r.idExterno);
+  assert.equal(reg.motivo, 'RESCATE_GASTADO');
+  assert.equal(reg.origen, 'RESERVA');
+  const despues = await comandos.periodoActual();
+  assert.equal(despues.ingresoTotal, antes.ingresoTotal);
+  assert.equal((await banco.resumen()).deudaCents, 0);
+});
+
+test('D23: un rescate posterior al 11/12 que ya entró solo en Esenciales vuelve a Pendientes', async () => {
+  const { banco, comandos, repo, importar } = await montar();
+  // Estado anterior a D23: D18 activo para el mes siguiente.
+  await repo.guardarEstadoBanco({ rescatesDesdePeriodo: '2027-01', rescatesD23: undefined });
+  const viejo = rescate(30, { localDate: '2026-12-05' });
+  const nuevo = rescate(40, { localDate: '2026-12-16' });
+  await importar(viejo, nuevo);
+  assert.equal((await repo.bancoRegistro(nuevo.idExterno)).motivo, 'RESCATE_ESTE_MES_A_ESENCIALES');
+  const ingresoAntes = (await comandos.periodoActual()).ingresoTotal;
+  await banco.asegurarConfiguracion({ emparejado: true });
+  assert.equal((await repo.bancoRegistro(viejo.idExterno)).motivo, 'RESCATE_ESTE_MES_A_ESENCIALES');
+  const pend = await banco.pendientes();
+  assert.deepEqual(pend.map((x) => x.idExterno), [nuevo.idExterno]);
+  assert.equal((await comandos.periodoActual()).ingresoTotal, ingresoAntes - u(40));
 });

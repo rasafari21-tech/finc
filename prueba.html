@@ -1502,7 +1502,8 @@ const acciones = {
 
   /** D17: qué harás con un rescate de Caixinha. */
   async 'banco-rescate'(el) {
-    await decidirPendiente(el.dataset.reponer ? { accion: 'rescate', reponer: true } : { accion: 'rescate', uso: el.dataset.uso });
+    const d = el.dataset;
+    await decidirPendiente(d.reponer ? { accion: 'rescate', reponer: true } : d.origen ? { accion: 'rescate', origen: d.origen } : { accion: 'rescate', uso: d.uso });
   },
 
   async 'banco-caixinha'(el) {
@@ -1905,7 +1906,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-const VERSION_APP = 'v36';
+const VERSION_APP = 'v37';
 
 let registroSW = null;
 let recargaPendiente = false;
@@ -4494,7 +4495,7 @@ __m['src/app/banco.js'] = function (__e, __req) {
 
 const { crearClasificador, quienEs } = __req('src/dominio/banco/clasificar.js');
 const { registrarRescate, resolverAporte, elegirCaixinha, recordatorio, totalPendiente } = __req('src/dominio/banco/reposiciones.js');
-const { normalizarConfiguracion, configuracionPorDefecto, ISPB_CAIXA, VERSION_RECONSTRUCCION } = __req('src/dominio/banco/propios.js');
+const { normalizarConfiguracion, configuracionPorDefecto, ISPB_CAIXA, VERSION_RECONSTRUCCION, RESCATES_SE_DECLARAN_DESDE } = __req('src/dominio/banco/propios.js');
 const { normalizarTexto, soloDigitos } = __req('src/dominio/predicados.js');
 const { periodoDeFecha, anteriorPeriodo, siguientePeriodo, diaDeFecha } = __req('src/dominio/periodo.js');
 const { DIA_ADELANTO_POR_DEFECTO, ORDEN_LLENADO_POR_DEFECTO, metasDe } = __req('src/dominio/ciclo.js');
@@ -4509,6 +4510,10 @@ const UMBRAL_INGRESO_BASE = 10_000;
 
 /** Para qué puedes usar un rescate de Caixinha que no vas a reponer (D17). */
 const USOS_RESCATE = ['ESENCIALES', 'INVERSION', 'RESERVA', 'RECOMPENSAS'];
+
+/** D23: de qué Caixinha puede salir un rescate que gastaste. */
+const ORIGENES_RESCATE = ['INVERSION', 'RESERVA', 'RECOMPENSAS'];
+const opcionesRescate = () => ORIGENES_RESCATE.map((bucket) => ({ bucket }));
 
 /** Estados de la bandeja que ya no esperan nada. */
 const ESTADOS_FINALES = ['contabilizado', 'interno', 'liquidacion', 'rescate', 'reposicion', 'conciliado', 'descartado', 'historico', 'eliminado'];
@@ -4854,9 +4859,9 @@ function crearBanco(repo, comandos, reloj) {
         if (!desdeR || mov.localDate < desdeR) {
           // Este mes no se pregunta: ese dinero volvió a la cuenta y se gastó (D19).
           const u = await usarRescate(reg, 'ESENCIALES', 'RESCATE_ESTE_MES_A_ESENCIALES', { clasificacion: c });
-          return u.hecho ?? anotar(reg, 'pendiente', 'DECLARAR_RESCATE', { clasificacion: c, opciones: USOS_RESCATE.map((bucket) => ({ bucket })) });
+          return u.hecho ?? anotar(reg, 'pendiente', 'DECLARAR_RESCATE', { clasificacion: c, opciones: opcionesRescate() });
         }
-        return anotar(reg, 'pendiente', 'DECLARAR_RESCATE', { clasificacion: c, opciones: USOS_RESCATE.map((bucket) => ({ bucket })) });
+        return anotar(reg, 'pendiente', 'DECLARAR_RESCATE', { clasificacion: c, opciones: opcionesRescate() });
       }
 
       case 'aporte': {
@@ -5122,6 +5127,11 @@ function crearBanco(repo, comandos, reloj) {
         const e = await estado();
         await repo.guardarEstadoBanco({ deudas: registrarRescate(e.deudas, mov) });
         hecho = anotar(reg, 'rescate', 'REPONER', { decididoPor: 'usuario' });
+      } else if (ORIGENES_RESCATE.includes(d.origen)) {
+        // D23: salió de esa Caixinha y lo gastaste. No hay nada que reponer y
+        // no entra como ingreso: lo que pagaste con él ya llega del banco por
+        // su lado (y Esenciales sigue al saldo real de la cuenta, D21).
+        hecho = anotar(reg, 'rescate', 'RESCATE_GASTADO', { decididoPor: 'usuario', origen: d.origen });
       } else if (USOS_RESCATE.includes(d.uso)) {
         const u = await usarRescate(reg, d.uso, 'RESCATE_USADO', { decididoPor: 'usuario' });
         if (u.error) return { ok: false, ...u.error };
@@ -5395,6 +5405,23 @@ function crearBanco(repo, comandos, reloj) {
       cambiado = true;
     }
     if (!e.rescatesDesde && (await rescatesDesde())) cambiado = true;
+    // D23: desde el 11/12 los rescates vuelven a declararse. Los que ya se
+    // apuntaron solos en Esenciales desde esa fecha vuelven a Pendientes.
+    const ahoraE = await repo.estadoBanco();
+    if (ahoraE.rescatesDesdePeriodo && !ahoraE.rescatesD23) {
+      const desdeAntes = (await repo.estadoBanco()).rescatesDesde;
+      if (!desdeAntes || desdeAntes > RESCATES_SE_DECLARAN_DESDE) await repo.guardarEstadoBanco({ rescatesDesde: RESCATES_SE_DECLARAN_DESDE });
+      for (const r of await repo.bancoPorEstado('contabilizado')) {
+        if (r.motivo !== 'RESCATE_ESTE_MES_A_ESENCIALES' || r.mov.localDate < RESCATES_SE_DECLARAN_DESDE) continue;
+        if (r.movementId) {
+          const a = await comandos.anularMovimiento(r.movementId, { porEdicion: true });
+          if (!a.ok) continue;
+        }
+        await repo.guardarBanco(anotar({ ...r, movementId: null, uso: null }, 'pendiente', 'DECLARAR_RESCATE', { opciones: opcionesRescate() }));
+      }
+      await repo.guardarEstadoBanco({ rescatesD23: true });
+      cambiado = true;
+    }
     if (tras?.ciclo?.activo && !(e.config.adelanto?.bancos ?? []).length) {
       await config.fijarAdelanto([ISPB_CAIXA]);
       cambiado = true;
@@ -5463,6 +5490,7 @@ function crearBanco(repo, comandos, reloj) {
   __e.crearBanco = crearBanco;
   __e.UMBRAL_INGRESO_BASE = UMBRAL_INGRESO_BASE;
   __e.USOS_RESCATE = USOS_RESCATE;
+  __e.ORIGENES_RESCATE = ORIGENES_RESCATE;
   __e.ESTADOS_FINALES = ESTADOS_FINALES;
 };
 
@@ -5744,6 +5772,13 @@ const ISPB_CAIXA = '00360305';
  */
 const VERSION_RECONSTRUCCION = 5;
 
+/**
+ * D23: «los rescates de este mes no cuentan» (D18) se pactó el 10/12/2026
+ * para los rescates que ya había. Desde el día siguiente, cada rescate de
+ * Caixinha se vuelve a declarar.
+ */
+const RESCATES_SE_DECLARAN_DESDE = '2026-12-11';
+
 const PRIORIDAD_USUARIO = { min: 300, max: 599, porDefecto: 500 };
 
 /** Hoy: Inversión, Reserva y Plan de hotel se guardan en Caixinhas (D4). */
@@ -5862,6 +5897,7 @@ function prioridadUsuario(p) {
   __e.ISPB_INTER = ISPB_INTER;
   __e.ISPB_CAIXA = ISPB_CAIXA;
   __e.VERSION_RECONSTRUCCION = VERSION_RECONSTRUCCION;
+  __e.RESCATES_SE_DECLARAN_DESDE = RESCATES_SE_DECLARAN_DESDE;
   __e.PRIORIDAD_USUARIO = PRIORIDAD_USUARIO;
   __e.CAIXINHA_POR_DEFECTO = CAIXINHA_POR_DEFECTO;
 };
@@ -7975,12 +8011,12 @@ function hojaPendiente({ reg, paso, bucket, destino, recordar, veredicto, quedan
       </div>`;
   } else if (reg.motivo === 'DECLARAR_RESCATE') {
     cuerpo = `
-      <p>¿Qué harás con este dinero?</p>
+      <p>¿Lo vas a reponer, o salió de tus ahorros y lo gastaste?</p>
       <div class="botones" style="margin-top:4px">
         <button class="btn principal" data-accion="banco-rescate" data-reponer="1">Lo repondré después</button>
-        ${(reg.opciones ?? []).map((o) => `<button class="btn" data-accion="banco-rescate" data-uso="${esc(o.bucket)}">Lo uso para ${esc(ETIQUETAS[o.bucket] ?? o.bucket)}</button>`).join('')}
+        ${(reg.opciones ?? []).map((o) => `<button class="btn" data-accion="banco-rescate" data-origen="${esc(o.bucket)}">Era de ${esc(o.bucket === 'RECOMPENSAS' ? 'Plan hotel' : ETIQUETAS[o.bucket] ?? o.bucket)} y lo gasté</button>`).join('')}
       </div>
-      <p style="font-size:12.5px">Si lo repones, lo próximo que guardes en la Caixinha lo irá reponiendo primero. Si lo usas, ese dinero se suma al techo que elijas y lo que pagues con él se cuenta ahí.</p>`;
+      <p style="font-size:12.5px">Si lo repones, FINC te lo recuerda y lo próximo que guardes en la Caixinha lo irá reponiendo primero. Si lo gastaste, no hay nada que reponer: lo que pagaste con él ya llega de Nubank por su lado.</p>`;
   } else if (reg.motivo === 'ELEGIR_CAIXINHA' || reg.motivo === 'VARIOS_CANDIDATOS') {
     cuerpo = `
       <p>¿A qué Caixinha fue?</p>
