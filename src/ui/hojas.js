@@ -1008,12 +1008,12 @@ export function hojaPendiente({ reg, paso, bucket, destino, recordar, veredicto,
       </div>`;
   } else if (reg.motivo === 'DECLARAR_RESCATE') {
     cuerpo = `
-      <p>¿Qué harás con este dinero?</p>
+      <p>¿Lo vas a reponer, o salió de tus ahorros y lo gastaste?</p>
       <div class="botones" style="margin-top:4px">
         <button class="btn principal" data-accion="banco-rescate" data-reponer="1">Lo repondré después</button>
-        ${(reg.opciones ?? []).map((o) => `<button class="btn" data-accion="banco-rescate" data-uso="${esc(o.bucket)}">Lo uso para ${esc(ETIQUETAS[o.bucket] ?? o.bucket)}</button>`).join('')}
+        ${(reg.opciones ?? []).map((o) => `<button class="btn" data-accion="banco-rescate" data-origen="${esc(o.bucket)}">Era de ${esc(o.bucket === 'RECOMPENSAS' ? 'Plan hotel' : ETIQUETAS[o.bucket] ?? o.bucket)} y lo gasté</button>`).join('')}
       </div>
-      <p style="font-size:12.5px">Si lo repones, lo próximo que guardes en la Caixinha lo irá reponiendo primero. Si lo usas, ese dinero se suma al techo que elijas y lo que pagues con él se cuenta ahí.</p>`;
+      <p style="font-size:12.5px">Si lo repones, FINC te lo recuerda y lo próximo que guardes en la Caixinha lo irá reponiendo primero. Si lo gastaste, no hay nada que reponer: lo que pagaste con él ya llega de Nubank por su lado.</p>`;
   } else if (reg.motivo === 'ELEGIR_CAIXINHA' || reg.motivo === 'VARIOS_CANDIDATOS') {
     cuerpo = `
       <p>¿A qué Caixinha fue?</p>

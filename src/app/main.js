@@ -976,7 +976,8 @@ const acciones = {
 
   /** D17: qué harás con un rescate de Caixinha. */
   async 'banco-rescate'(el) {
-    await decidirPendiente(el.dataset.reponer ? { accion: 'rescate', reponer: true } : { accion: 'rescate', uso: el.dataset.uso });
+    const d = el.dataset;
+    await decidirPendiente(d.reponer ? { accion: 'rescate', reponer: true } : d.origen ? { accion: 'rescate', origen: d.origen } : { accion: 'rescate', uso: d.uso });
   },
 
   async 'banco-caixinha'(el) {
@@ -1379,7 +1380,7 @@ estado.suscribir(render);
 
 // Service Worker: su ausencia no puede romper la app.
 /** Versión de la app que se enseña en Ajustes. Igual que VERSION de sw.js. */
-export const VERSION_APP = 'v36';
+export const VERSION_APP = 'v37';
 
 let registroSW = null;
 let recargaPendiente = false;
